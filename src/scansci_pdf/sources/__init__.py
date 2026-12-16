@@ -10,8 +10,10 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from ..cache import cache_get, cache_set
+from ..cn_literature import add_links, reference_for, remember_queue_links
 from ..config import DATA_DIR, GREY_STRATEGIES, is_legal_only_profile, load_config
 from ..identifiers import is_arxiv_identifier, is_chinese_doi, normalize_doi, safe_filename
 from ..log import get_logger
@@ -78,6 +80,35 @@ _BROWSER_SOURCE_LABELS = frozenset({
     # global browser-source concurrency budget.
     "Sci-Hub",
 })
+
+_OPEN_ACCESS_SOURCE_LABELS = frozenset({
+    "Unpaywall", "OpenAlexOA", "OpenAlexContent", "SemanticScholar", "OpenAIRE",
+    "DOAJ", "EuropePMC", "CORE", "PMC", "NCPSSD", "CNJournal",
+})
+_OA_CARSI_CACHE_SOURCES = _OPEN_ACCESS_SOURCE_LABELS | {"arXiv", "CARSI-Browser", "CARSI"}
+_GREY_DOWNLOAD_SOURCES = {"Sci-Hub", "LibGen"}
+
+
+def _manual_download(identifier: str, config: dict[str, Any]) -> dict[str, Any]:
+    from ..chinese import cached_resolution
+
+    doi = normalize_doi(identifier)
+    details = {"doi": doi, **reference_for(doi, config)}
+    resolution = cached_resolution(doi)
+    if resolution:
+        if resolution.title and resolution.title not in ("万方数据知识服务平台", "中国知网"):
+            details.setdefault("title", resolution.title)
+        canonical = resolution.cnki.get("canonical_url")
+        if canonical:
+            details.setdefault("database_url", canonical)
+        elif resolution.wanfang_id:
+            details.setdefault("database_url", "https://d.wanfangdata.com.cn/periodical/" + resolution.wanfang_id)
+    add_links(details)
+    return fail(
+        identifier, "No automatic PDF available", details,
+        error_type="manual_download", action="manual_download",
+    )
+
 
 # ponytail: negative cache — (source, publisher) -> expiry. A challenge/block
 # on one paper skips that source for the whole publisher prefix for 15 min,
@@ -368,17 +399,19 @@ def _build_free_sources(doi: str, config: dict[str, Any]) -> list[tuple[Any, str
     """Build Phase 1 sources: all free/OA/grey sources, sorted by adaptive score.
     
     Respects config['download_strategy']:
-      - fastest:     all sources, EMA-sorted (default)
+      - oa_grey:    public OA sources followed by noninteractive grey downloads
+      - fastest:     all sources, EMA-sorted
       - scihub_first: all sources, but grey sources sorted first
-      - scihub_only:  only SciBban + Sci-Hub + LibGen
-      - oa_first:     all sources, but OA sources sorted before grey
+      - scihub_only:  Sci-Hub only
+      - oa_first:     with grey sources disabled, public OA before CARSI;
+                      otherwise the legacy legal/grey race
       - legal_only:   exclude grey sources (SciBban, Sci-Hub, LibGen)
     """
     from .scoring import sort_sources
 
     strategy = config.get("download_strategy", "fastest")
 
-    publisher_fast = get_publisher_fast_sources(doi)
+    publisher_fast = [] if strategy == "oa_grey" else get_publisher_fast_sources(doi)
     _fast_names = {label for _, label in publisher_fast}
 
     extra_fast = []
@@ -396,10 +429,10 @@ def _build_free_sources(doi: str, config: dict[str, Any]) -> list[tuple[Any, str
     # They come first for Chinese DOIs because the Western OA indexes either
     # do not know these DOIs or return nothing useful.
     cn_sources: list[tuple[Any, str]] = []
-    if is_chinese_doi(doi):
+    if is_chinese_doi(doi) or reference_for(doi, config):
         if config.get("ncpssd_enabled", True):
             cn_sources.append((try_ncpssd, "NCPSSD"))
-        if config.get("cn_databases_enabled", True):
+        if config.get("cn_databases_enabled", True) and is_chinese_doi(doi):
             cn_sources.append((_try_cn_database_free, "CNDatabase"))
         if config.get("cn_journal_direct", True):
             cn_sources.append((try_cn_journal_direct, "CNJournal"))
@@ -416,6 +449,11 @@ def _build_free_sources(doi: str, config: dict[str, Any]) -> list[tuple[Any, str
     # ceiling and disables them regardless of the config file. Opt-out is
     # otherwise explicit (scihub_enabled=false / strategy=legal_only).
     grey_enabled = config.get("scihub_enabled", True) and not is_legal_only_profile()
+    if strategy == "oa_grey":
+        sources = sort_sources([item for item in legal_sources if item[1] in _OPEN_ACCESS_SOURCE_LABELS])
+        if grey_enabled:
+            sources.extend([(try_scihub, "Sci-Hub"), (try_libgen, "LibGen")])
+        return sources
     grey_sources: list[tuple[Any, str]] = []
     if grey_enabled:
         grey_sources.append((try_scibban, "SciBban"))
@@ -433,7 +471,8 @@ def _build_free_sources(doi: str, config: dict[str, Any]) -> list[tuple[Any, str
         # Grey sources first, then legal
         return sort_sources(grey_sources) + sort_sources(legal_sources)
     elif strategy == "oa_first":
-        # Legal sources first, then grey
+        if not grey_enabled:
+            return sort_sources([item for item in legal_sources if item[1] in _OPEN_ACCESS_SOURCE_LABELS])
         return sort_sources(legal_sources) + grey_sources
     else:
         # fastest: all sources EMA-sorted
@@ -469,7 +508,15 @@ def _build_institutional_sources(doi: str, config: dict[str, Any], *, use_vpnsci
     if use_vpnsci and config.get("ezproxy_enabled", False):
         sources.append((try_ezproxy, "EZProxy"))
 
-    return sort_sources(sources)
+    ordered_sources = sort_sources(sources)
+    if doi.lower().startswith("10.1016/"):
+        from ..sciencedirect_carsi import is_hust_sciencedirect
+
+        if is_hust_sciencedirect("sciencedirect", config):
+            # Prefer the dedicated session before the generic institutional
+            # browser occupies the browser worker with a fresh login flow.
+            ordered_sources.sort(key=lambda source: source[1] != "CARSI")
+    return ordered_sources
 
 
 def _wait_any(events: tuple[threading.Event, threading.Event], timeout: float) -> bool:
@@ -486,6 +533,14 @@ def _wait_any(events: tuple[threading.Event, threading.Event], timeout: float) -
     return any(e.is_set() for e in events)
 
 
+def _remove_source_output(path: Path) -> None:
+    for artifact in (path, path.with_suffix(path.suffix + ".part")):
+        try:
+            artifact.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def _run_tiers_parallel(
     tiers: list[tuple[list[tuple[Any, str]], str, int]],
     doi: str,
@@ -495,6 +550,8 @@ def _run_tiers_parallel(
     use_tor: bool,
     overall_timeout: int,
     failures: list[dict[str, str]] | None = None,
+    *,
+    isolate_outputs: bool = False,
 ) -> dict[str, Any] | None:
     """Race all tiers in parallel. First successful tier wins.
 
@@ -509,7 +566,7 @@ def _run_tiers_parallel(
     # hedged cascade needs staggered submission, which the compiled engine
     # does not model.
     race_mode = str(config.get("race_mode", "hedge")).lower()
-    if _HAS_COMPILED_CORE and race_mode == "full":
+    if _HAS_COMPILED_CORE and race_mode == "full" and not isolate_outputs:
         all_sources = []
         for tier_sources, tier_label, tier_timeout in tiers:
             for fn, label in tier_sources:
@@ -542,15 +599,20 @@ def _run_tiers_parallel(
     if not all_sources:
         return None
 
+    output_suffix = f"_{uuid4().hex[:12]}" if isolate_outputs else ""
+    source_file_prefix = safe_filename(doi)
+
     # If only one source, run directly
     if len(all_sources) == 1:
         fn, label, tier_label, timeout = all_sources[0]
-        src_output = target_dir / f"{safe_filename(doi)}_{label}.pdf"
+        src_output = target_dir / f"{source_file_prefix}_{label}{output_suffix}.pdf"
         result = _try_source(fn, doi, src_output, config, label, use_tor=use_tor)
         if result and result.get("success"):
             _finalize_result_file(result, output_path)
             return result
         _record_source_failure(failures, label, result)
+        if isolate_outputs:
+            _remove_source_output(src_output)
         return None
 
     # Shared result: any thread can publish success here, signaled via Event
@@ -627,10 +689,11 @@ def _run_tiers_parallel(
     deadline = time.time() + overall_timeout + 5
     pool = ThreadPoolExecutor(max_workers=max(1, len(launchable)))
     futures = {}
+    selected_path = output_path
     try:
         for i, (fn, label) in enumerate(launchable):
             lanes_idle.clear()
-            src_output = target_dir / f"{safe_filename(doi)}_{label}.pdf"
+            src_output = target_dir / f"{source_file_prefix}_{label}{output_suffix}.pdf"
             fut = pool.submit(_try_and_publish, fn, label, src_output)
             futures[fut] = (label, src_output)
             fut.add_done_callback(_on_future_done)
@@ -661,6 +724,7 @@ def _run_tiers_parallel(
         if shared_result["result"] is not None:
             result, label, src_output = shared_result["result"]
             _finalize_result_file(result, output_path)
+            selected_path = Path(result.get("file") or output_path)
             log.info(f"   OK {label}")
             return result
         if all_done_event.is_set():
@@ -683,6 +747,7 @@ def _run_tiers_parallel(
         if shared_result["result"] is not None:
             result, label, src_output = shared_result["result"]
             _finalize_result_file(result, output_path)
+            selected_path = Path(result.get("file") or output_path)
             log.info(f"   OK {label} (late)")
             return result
         if all_done_event.is_set():
@@ -715,7 +780,13 @@ def _run_tiers_parallel(
             log.info(f"   Racing finished with {len(alive)} source(s) still running (waived)")
         pool.shutdown(wait=False, cancel_futures=True)
         # Cleanup temp files
-        for _, other_path in futures.values():
+        for future, (_, other_path) in futures.items():
+            if isolate_outputs:
+                # A losing provider may still be writing. Its per-race path
+                # can be removed safely when that worker actually finishes.
+                if other_path != selected_path:
+                    future.add_done_callback(lambda _, path=other_path: _remove_source_output(path))
+                continue
             if other_path != output_path and other_path.exists():
                 try:
                     other_path.unlink(missing_ok=True)
@@ -768,6 +839,15 @@ def _index_entry_is_fresh(entry: dict[str, Any], config: dict[str, Any]) -> bool
 def _index_strategy_compatible(entry: dict[str, Any], config: dict[str, Any]) -> bool:
     """Honor an explicitly requested download strategy over cached files."""
     current = str(config.get("download_strategy") or "fastest").strip()
+    if current == "scihub_only":
+        source = str(entry.get("source") or "").split("(", 1)[0].strip()
+        return bool(config.get("scihub_enabled", True)) and source == "Sci-Hub"
+    if current == "oa_grey":
+        source = str(entry.get("source") or "").split("(", 1)[0].strip()
+        return (source in _OPEN_ACCESS_SOURCE_LABELS or source in {"arXiv", "oa_manifest"}
+                or (source in _GREY_DOWNLOAD_SOURCES and config.get("scihub_enabled", True)))
+    if current == "oa_first" and not config.get("scihub_enabled", True):
+        return str(entry.get("source") or "").split("(", 1)[0] in _OA_CARSI_CACHE_SOURCES
     if current not in _EXPLICIT_STRATEGIES:
         return True
     recorded = str(entry.get("strategy") or "").strip()
@@ -827,6 +907,25 @@ def _auto_rename(result: dict[str, Any], identifier: str, config: dict[str, Any]
     from ..citation import fetch_metadata
     _doi = doi or result.get("doi", identifier)
     metadata = fetch_metadata(_doi, config)
+    if result.get("source") == "CNJournal":
+        from ..cn_literature import first_author, front_title
+        import pymupdf
+
+        hints = reference_for(_doi, config)
+        title = result.get("title") or hints.get("title") or ""
+        author = hints.get("first_author", "")
+        try:
+            with pymupdf.open(file_path) as doc:
+                text = doc[0].get_text()
+                title = title or front_title(text, (doc.metadata or {}).get("title") or "")
+                author = first_author(text, title) or author
+        except (RuntimeError, ValueError, IndexError, OSError):
+            pass
+        if title:
+            result["title"] = title
+            metadata = {**(metadata or {}), "title": [title]}
+        if author:
+            metadata = {**(metadata or {}), "author": [{"family": author}]}
     if metadata:
         new_path = rename_pdf(file_path, metadata)
         if new_path and new_path != file_path:
@@ -891,6 +990,7 @@ def download(
     _institutional: bool = True,
     _validated: bool = False,
     strategy: str | None = None,
+    use_cache: bool = True,
 ) -> dict[str, Any]:
     key = identifier.strip()
     if not is_arxiv_identifier(key):
@@ -918,6 +1018,7 @@ def download(
             _institutional=_institutional,
             _validated=_validated,
             strategy=strategy,
+            use_cache=use_cache,
         )
     finally:
         with _INFLIGHT_LOCK:
@@ -936,6 +1037,7 @@ def _download_impl(
     _institutional: bool = True,
     _validated: bool = False,
     strategy: str | None = None,
+    use_cache: bool = True,
 ) -> dict[str, Any]:
     race_failures: list[dict[str, str]] = []
     config = load_config()
@@ -960,7 +1062,15 @@ def _download_impl(
                        "authorization for grey sources",
             )
         config["scihub_enabled"] = False
-        config["download_strategy"] = "legal_only"
+        if config.get("download_strategy") != "oa_first":
+            config["download_strategy"] = "legal_only"
+
+    oa_before_carsi = config.get("download_strategy") == "oa_first" and not config.get("scihub_enabled", True)
+    manual_fallback = config.get("download_strategy") == "oa_grey"
+    scihub_only = config.get("download_strategy") == "scihub_only"
+    require_source = oa_before_carsi or manual_fallback or scihub_only
+    if manual_fallback:
+        config["use_tor_for_scihub"] = use_tor
 
     target_dir = Path(output_dir) if output_dir else Path(config["output_dir"])
     target_dir.mkdir(parents=True, exist_ok=True)
@@ -970,8 +1080,8 @@ def _download_impl(
     identifier = identifier.strip()
     output_path = target_dir / f"{safe_filename(identifier)}.pdf"
 
-    cached = cache_get(identifier, config)
-    if cached and cached.get("success"):
+    cached = cache_get(identifier, config) if use_cache else None
+    if cached and cached.get("success") and (not require_source or _index_strategy_compatible(cached, config)):
         cached_file = Path(cached.get("file", ""))
         if cached_file.exists():
             cached["cached"] = True
@@ -988,7 +1098,7 @@ def _download_impl(
     # of paying for a second HEAD per DOI (#72).
     if not _validated and not is_arxiv_identifier(identifier):
         from ..identifiers import validate_doi
-        valid, msg = validate_doi(doi)
+        valid, msg = validate_doi(doi, follow_redirects=False) if manual_fallback else validate_doi(doi)
         if not valid:
             log.info(f"   DOI validation failed: {msg}")
             return {"success": False, "identifier": identifier, "doi": doi, "error": f"Invalid DOI: {msg}"}
@@ -996,7 +1106,7 @@ def _download_impl(
     # Scan output dir for any PDF already downloaded for this DOI.
     # Uses a DOI→file index to catch renamed files reliably.
     doi_index = target_dir / ".doi_index.json"
-    if doi_index.exists():
+    if use_cache and doi_index.exists():
         try:
             idx = json.loads(doi_index.read_text(encoding="utf-8"))
             raw_entry = idx.get(doi)
@@ -1009,7 +1119,7 @@ def _download_impl(
                         result = {
                             "success": True, "identifier": identifier,
                             "doi": doi, "file": str(candidate),
-                            "source": "local_cache", "cached": True,
+                            "source": entry["source"] if require_source else "local_cache", "cached": True,
                         }
                         # Upgrade legacy entries to records and refresh provenance.
                         idx[doi] = {
@@ -1029,7 +1139,7 @@ def _download_impl(
             pass
 
     from ..citation import fetch_metadata
-    metadata = fetch_metadata(doi, config)
+    metadata = None if require_source or not use_cache else fetch_metadata(doi, config)
     if metadata:
         expected_name = rename_pdf_generate_filename(metadata)
         if expected_name:
@@ -1070,29 +1180,65 @@ def _download_impl(
 
     doi = normalize_doi(identifier)
 
+    # A verified HUST browser session can serve an Elsevier paper directly.
+    # In legal-only mode, try it before starting the general source race.
+    result = None
+    tried_hust_carsi = False
+    if _institutional and config.get("download_strategy") == "legal_only" and doi.lower().startswith("10.1016/"):
+        from ..sciencedirect_carsi import is_hust_sciencedirect, load_session_cookies
+
+        if (
+            config.get("carsi_enabled")
+            and is_hust_sciencedirect("sciencedirect", config)
+            and load_session_cookies(config)
+        ):
+            tried_hust_carsi = True
+            result = _run_tiers_parallel(
+                [([(try_carsi, "CARSI")], "Institutional", 30)], doi, target_dir, output_path, config, use_tor, 30,
+                failures=race_failures,
+            )
+
     # Phase 1: Free sources (OA + grey) — parallel race
-    free_sources = _build_free_sources(doi, config)
+    free_sources = [] if result else _build_free_sources(doi, config)
+    grey_sources = []
+    if manual_fallback:
+        grey_sources = [item for item in free_sources if item[1] in _GREY_DOWNLOAD_SOURCES]
+        free_sources = [item for item in free_sources if item[1] in _OPEN_ACCESS_SOURCE_LABELS]
     if free_sources:
         result = _run_tiers_parallel(
             [(free_sources, "Free", 15)], doi, target_dir, output_path, config, use_tor, 15,
-            failures=race_failures,
+            failures=race_failures, isolate_outputs=require_source,
         )
-        if result:
-            _update_doi_index(
-                target_dir,
-                doi,
-                Path(result.get("file", "")),
-                source=result.get("source") or "",
-                strategy=config.get("download_strategy", ""),
-                config=config,
-            )
-            if rename:
-                _auto_rename(result, identifier, config, doi=doi, target_dir=target_dir)
-            cache_set(identifier, result, config)
-            if bibtex:
-                from ..bibtex import fetch_bibtex
-                result["bibtex"] = fetch_bibtex(doi, config)
-            return result
+    if not result and grey_sources:
+        result = _run_tiers_parallel(
+            [(grey_sources, "Grey", 15)], doi, target_dir, output_path, config, use_tor, 15,
+            failures=race_failures, isolate_outputs=True,
+        )
+    if (manual_fallback or scihub_only) and not result:
+        handoff = _manual_download(identifier, config)
+        if race_failures:
+            handoff["source_failures"] = list(race_failures)
+        if scihub_only:
+            handoff["reason"] = race_failures[0]["reason"] if race_failures else "Sci-Hub unavailable or disabled"
+        return handoff
+    if result:
+        _update_doi_index(
+            target_dir,
+            doi,
+            Path(result.get("file", "")),
+            source=result.get("source") or "",
+            strategy=config.get("download_strategy", ""),
+            config=config,
+        )
+        if rename:
+            _auto_rename(result, identifier, config, doi=doi, target_dir=target_dir)
+        if require_source:
+            result["open_access_attempted"] = bool(free_sources) and not scihub_only
+        cache_set(identifier, result, config)
+        if bibtex:
+            from ..bibtex import fetch_bibtex
+            result["bibtex"] = fetch_bibtex(doi, config)
+        return result
 
     # Phase 2: Institutional access — only when Phase 1 failed
     # Skip institutional fallback for grey_only/scihub_only strategy
@@ -1107,6 +1253,13 @@ def _download_impl(
         except Exception as exc:
             log.info(f"   [session-heal] skipped: {exc}")
         inst_sources = _build_institutional_sources(doi, config, use_vpnsci=use_vpnsci)
+        if oa_before_carsi and config.get("carsi_enabled") and config.get("carsi_idp_name"):
+            allowed = {"CARSI", "CNDatabase"}
+            if use_vpnsci:
+                allowed.update(("WebVPN", "EZProxy"))
+            inst_sources = [source for source in inst_sources if source[1] in allowed]
+        if tried_hust_carsi:
+            inst_sources = [source for source in inst_sources if source[1] != "CARSI"]
         if inst_sources:
             log.info("   Phase 1 failed, trying institutional access...")
             result = _run_tiers_parallel(
@@ -1124,6 +1277,8 @@ def _download_impl(
                 )
                 if rename:
                     _auto_rename(result, identifier, config, doi=doi, target_dir=target_dir)
+                if oa_before_carsi:
+                    result["open_access_attempted"] = bool(free_sources)
                 cache_set(identifier, result, config)
                 if bibtex:
                     from ..bibtex import fetch_bibtex
@@ -1133,8 +1288,10 @@ def _download_impl(
     # Late capture: wait briefly for browser downloads that complete after race timeout,
     # then scan for any PDFs (or CAJ artifacts) that were saved to disk by racing threads.
     import time as _time
-    _time.sleep(2)  # grace period for browser threads to finish writing
-    for pattern in (f"{safe_filename(identifier)}*.pdf", f"{safe_filename(identifier)}*.caj"):
+    patterns = () if oa_before_carsi else (f"{safe_filename(identifier)}*.pdf", f"{safe_filename(identifier)}*.caj")
+    if patterns:
+        _time.sleep(2)  # grace period for browser threads to finish writing
+    for pattern in patterns:
         for p in target_dir.glob(pattern):
             if p.stat().st_size > 5000:
                 result = {
@@ -1654,6 +1811,8 @@ def _write_download_results(results: list[dict[str, Any]], output_dir: str | Pat
                     "preprint_fallback": r.get("preprint_fallback") or "",
                     "error_type": r.get("error_type") or "",
                     "reason": r.get("reason") or r.get("error") or "",
+                    **{key: r[key] for key in ("title", "doi_url", "journal_url", "database_url", "pdf_url", "source_failures")
+                       if r.get(key)},
                 }
                 for r in results
                 if r
@@ -1714,12 +1873,21 @@ def batch_download(
 ) -> dict[str, Any]:
     config = load_config()
     workers = config.get("batch_workers", 5)
+    scihub_only = config.get("download_strategy") == "scihub_only"
+    manual_fallback = config.get("download_strategy") == "oa_grey" or scihub_only
+    if scihub_enabled is not None:
+        config["scihub_enabled"] = scihub_enabled
 
     # Duplicate detection via DOI normalization
+    if manual_fallback:
+        remember_queue_links(identifiers, config)
     seen_dois: set[str] = set()
     unique_identifiers: list[str] = []
     skipped_duplicates = 0
     for ident in identifiers:
+        if manual_fallback:
+            # A queue row can include a publisher route and an OA URL after the DOI.
+            ident = ident.partition("\t")[0].strip()
         normalized = normalize_doi(ident.strip()) if not is_arxiv_identifier(ident) else ident.strip()
         if normalized.lower() in seen_dois:
             skipped_duplicates += 1
@@ -1739,6 +1907,11 @@ def batch_download(
     completed_map: dict[str, dict[str, Any]] = {}
     if resume:
         completed_map = _load_progress(batch_id)
+        if manual_fallback:
+            completed_map = {
+                ident: {**row, "cached": True} for ident, row in completed_map.items()
+                if _index_strategy_compatible(row, config) and Path(row.get("file") or "").is_file()
+            }
         if completed_map:
             log.info(f"Resuming batch {batch_id}: {len(completed_map)} already completed")
 
@@ -1761,6 +1934,8 @@ def batch_download(
             "failed_dois": [i for i in unique_identifiers if not completed_map.get(i, {}).get("success")],
             "batch_id": batch_id,
         }
+        if manual_fallback:
+            summary["manual_downloads"] = []
         _write_download_results(all_results, output_dir)
         return summary
 
@@ -1774,7 +1949,8 @@ def batch_download(
     if doi_ids:
         log.info(f"Batch {batch_id}: validating {len(doi_ids)} DOIs...")
         with ThreadPoolExecutor(max_workers=min(10, len(doi_ids))) as pool:
-            futures = {pool.submit(validate_doi, normalize_doi(i)): i for i in doi_ids}
+            options = {"follow_redirects": False} if manual_fallback else {}
+            futures = {pool.submit(validate_doi, normalize_doi(i), **options): i for i in doi_ids}
             for future in as_completed(futures, timeout=60):
                 ident = futures[future]
                 try:
@@ -1797,9 +1973,10 @@ def batch_download(
 
     if not pending_identifiers:
         log.info("No valid identifiers to download")
-        all_results = [completed_map.get(i) or fail(i, "invalid") for i in unique_identifiers]
+        invalid_map = {row["identifier"]: row for row in invalid_results}
+        all_results = [completed_map.get(i) or invalid_map[i] for i in unique_identifiers]
         succeeded = sum(1 for r in all_results if r and r.get("success"))
-        return {
+        summary = {
             "total": len(identifiers),
             "unique": len(unique_identifiers),
             "skipped_duplicates": skipped_duplicates,
@@ -1810,6 +1987,11 @@ def batch_download(
             "results": all_results,
             "batch_id": batch_id,
         }
+        if manual_fallback:
+            summary["manual_downloads"] = []
+            summary["failed_dois"] = list(invalid_map)
+            _write_download_results(all_results, output_dir)
+        return summary
 
     log.info(f"Batch {batch_id}: downloading {len(pending_identifiers)} items ({skipped_completed} skipped, {len(invalid_results)} invalid)")
 
@@ -1874,7 +2056,7 @@ def batch_download(
     # Phase 2: Publisher-grouped institutional download for failed DOIs
     phase1_results = dict(zip(pending_identifiers, results))
     failed_phase1 = [doi for doi, r in phase1_results.items() if r and not r.get("success")]
-    if failed_phase1:
+    if failed_phase1 and not manual_fallback:
         log.info(f"Batch {batch_id}: Phase 1 failed for {len(failed_phase1)} DOIs, starting Phase 2...")
         _batch_institutional_phase(
             failed_phase1, Path(config["output_dir"]) if not output_dir else Path(output_dir),
@@ -1885,12 +2067,20 @@ def batch_download(
         # resume intentionally does not retain.
         results = [phase1_results[ident] for ident in pending_identifiers]
 
-    # Reload progress to include newly-saved invalid results
-    final_map = _load_progress(batch_id)
+    if manual_fallback:
+        # A previous successful run may have used a different source policy.
+        # Keep this run's actual response, including a manual DOI on failure.
+        final_map = {**completed_map, **phase1_results}
+        for ident, row in phase1_results.items():
+            if not row.get("success") and not is_arxiv_identifier(ident) and not row.get("doi_url"):
+                final_map[ident] = {**_manual_download(ident, config), **row}
+        final_map.update({row["identifier"]: row for row in invalid_results})
+    else:
+        final_map = _load_progress(batch_id)
 
     # Preprint fallback: DOIs that failed every phase retry with the arXiv
     # preprint IDs recorded in the ScanSci Find download queue (fallbacks map).
-    if fallbacks:
+    if fallbacks and not scihub_only:
         _apply_preprint_fallbacks(
             fallbacks, pending_identifiers, final_map, batch_id,
             output_dir=output_dir, scihub_enabled=scihub_enabled, use_tor=use_tor, use_vpnsci=use_vpnsci,
@@ -1930,5 +2120,7 @@ def batch_download(
         "failed_dois": failed_dois,
         "batch_id": batch_id,
     }
+    if manual_fallback:
+        summary["manual_downloads"] = [r["doi_url"] for r in all_results if r.get("doi_url")]
     _write_download_results(all_results, output_dir)
     return summary

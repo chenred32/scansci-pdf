@@ -6,7 +6,7 @@ import json
 import time
 import atexit
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlparse
 
 try:
@@ -245,7 +245,9 @@ def open_login_browser(
     auto_import: bool = True,
     keep_alive: bool = False,
     publisher: str = "",
-) -> bool | tuple[bool, Any, Any, Any]:
+    save_session: Callable[[Any], int] | None = None,
+    open_context: Callable[[], Any] | None = None,
+) -> bool | tuple[bool, Any, Any] | tuple[bool, None, None, None]:
     """Open a visible stealth browser for interactive login.
 
     Args:
@@ -257,113 +259,101 @@ def open_login_browser(
         auto_import: Whether to auto-import cookies into browser.
         keep_alive: If True, return (True, context, page) without closing browser.
         publisher: Publisher name for remote assist display.
+        save_session: Optional publisher-specific session writer. Returns saved cookie count.
+        open_context: Optional factory for an existing application browser profile.
 
     Returns:
         True if login succeeded, or (True, context, page) if keep_alive.
     """
-    log.info(f"   [browser] Opening stealth browser: {url}")
-    print(f"\n  请在浏览器中登录 ({url})")
-    print("  程序会自动检测登录完成...\n")
+    log.info("[browser] 请在打开的浏览器中登录，程序会自动检测并保存会话。")
 
-    # Start remote assist if port is configured
+    failed = (False, None, None, None) if keep_alive else False
     remote = None
-    if int(config.get("remote_assist_port", 0)) > 0:
-        from .remote_assist import RemoteAssist
-        remote = RemoteAssist(config, publisher=publisher)
-        remote.start()
-        remote.update_url(url)
-
-    if not _HAS_BROWSER and not _browser_backend_available(BACKEND_EGO_LITE, config):
-        log.info("   [browser] no browser backend installed")
-        return (False, None, None, None) if keep_alive else False
-
+    browser = None
+    context = None
+    leave_open = False
     try:
-        browser = launch(headless=False, humanize=True,
-                         args=["--disable-features=CrossOriginOpenerPolicy"],
-                         config=config)
-        context = browser.new_context()
+        if not _HAS_BROWSER and not _browser_backend_available(BACKEND_EGO_LITE, config):
+            log.info("   [browser] no browser backend installed")
+            return failed
+
+        if int(config.get("remote_assist_port", 0)) > 0 and save_session is None:
+            from .remote_assist import RemoteAssist
+            remote = RemoteAssist(config, publisher=publisher)
+            remote.start()
+            remote.update_url(url)
+
+        if open_context is None:
+            browser = launch(headless=False, humanize=True,
+                             args=["--disable-features=CrossOriginOpenerPolicy"],
+                             config=config)
+            context = browser.new_context()
+        else:
+            context = open_context()
         page = context.new_page()
 
         try:
             page.goto(url, wait_until="domcontentloaded", timeout=60000)
-        except Exception as exc:
-            log.info(f"   [browser] Page load warning: {exc}")
-            print("  页面加载超时，但仍可手动登录。")
+        except Exception:
+            log.info("[browser] 页面加载未完成，可以在浏览器中继续登录。")
 
-        elapsed = 0
-        while elapsed < max_wait:
-            time.sleep(3)
-            elapsed += 3
-
-            try:
-                current_url = page.url
-                if remote:
-                    remote.update_url(current_url)
-            except Exception:
-                log.info("   [browser] Browser closed by user.")
-                if remote:
-                    remote.stop()
-                if not keep_alive:
-                    try:
-                        browser.close()
-                    except Exception:
-                        pass
-                return (False, None, None, None) if keep_alive else False
+        deadline = time.monotonic() + max_wait
+        while time.monotonic() < deadline:
+            if page.is_closed():
+                log.info("[browser] 登录窗口已关闭。")
+                return failed
+            if remote:
+                remote.update_url(page.url)
 
             # A custom detector is authoritative: when it says "not yet", the
             # generic URL-shape fallback below must NOT confirm the login —
             # it used to bless an unauthenticated redirect to the publisher
             # (cookie count > 3) as success for CARSI/EZProxy (#29, #62).
+            cookies = None
             if detect_login is not None:
-                if detect_login(context, page):
-                    cookies = context.cookies()
-                    _save_cookies_json(cookies, cookie_file)
-                    netscape_path = cookie_file.with_suffix(".txt")
-                    _save_cookies_netscape(cookies, netscape_path)
-                    log.info(f"   [browser] Login successful! Saved {len(cookies)} cookies.")
-                    print(f"  登录成功！Cookie 已保存至 {cookie_file}")
-                    if auto_import:
-                        _import_to_browser(netscape_path, config)
-                    if remote:
-                        remote.stop()
-                    if keep_alive:
-                        return True, context, page
-                    browser.close()
-                    return True
+                ready = detect_login(context, page)
+            elif not any(marker in page.url.lower() for marker in ("login", "cas", "sso")):
+                cookies = context.cookies()
+                ready = len(cookies) > 3
+            else:
+                ready = False
+            if not ready:
+                # Drive browser events while the user follows the SSO redirect.
+                page.wait_for_timeout(1_000)
                 continue
 
-            url_lower = current_url.lower()
-            if "login" not in url_lower and "cas" not in url_lower and "sso" not in url_lower:
-                cookies = context.cookies()
-                if len(cookies) > 3:
-                    _save_cookies_json(cookies, cookie_file)
-                    netscape_path = cookie_file.with_suffix(".txt")
-                    _save_cookies_netscape(cookies, netscape_path)
-                    log.info(f"   [browser] Login successful! Saved {len(cookies)} cookies.")
-                    print(f"  登录成功！Cookie 已保存至 {cookie_file}")
-                    if auto_import:
-                        _import_to_browser(netscape_path, config)
-                    if remote:
-                        remote.stop()
-                    if keep_alive:
-                        return True, context, page
-                    browser.close()
-                    return True
+            if save_session is not None:
+                saved = save_session(context)
+                if not saved:
+                    log.info("[browser] 未取得可保存的出版商会话 Cookie。")
+                    return failed
+            else:
+                cookies = context.cookies() if cookies is None else cookies
+                _save_cookies_json(cookies, cookie_file)
+                netscape_path = cookie_file.with_suffix(".txt")
+                _save_cookies_netscape(cookies, netscape_path)
+                if auto_import:
+                    _import_to_browser(netscape_path, config)
+                saved = len(cookies)
+            log.info(f"[browser] 登录成功，已保存 {saved} 个 Cookie。")
+            leave_open = keep_alive
+            return (True, context, page) if keep_alive else True
 
-        print("  登录超时。")
-        if remote:
-            remote.stop()
-        if not keep_alive:
-            try:
-                browser.close()
-            except Exception:
-                pass
-        return (False, None, None, None) if keep_alive else False
+        log.info("[browser] 登录超时。")
+        return failed
 
     except Exception as exc:
-        log.info(f"   [browser] Login error: {exc}")
-        print(f"  登录出错: {exc}")
-        return (False, None, None, None) if keep_alive else False
+        log.info(f"[browser] 登录流程结束（{type(exc).__name__}）。")
+        return failed
+    finally:
+        if remote:
+            remote.stop()
+        resource = browser if browser is not None else context
+        if resource is not None and not leave_open:
+            try:
+                resource.close()
+            except Exception:
+                pass
 
 
 def webvpn_login(config: dict[str, Any]) -> bool:
@@ -383,12 +373,36 @@ def webvpn_login(config: dict[str, Any]) -> bool:
     return open_login_browser(base, config, cookie_file=cookie_file, max_wait=600)
 
 
-def carsi_login(publisher: str, config: dict[str, Any], *, login_url: str, domains: list[str]) -> bool:
+def carsi_login(
+    publisher: str,
+    config: dict[str, Any],
+    *,
+    login_url: str,
+    domains: list[str],
+    max_wait: int = 600,
+) -> bool:
     """Login to CARSI federated authentication via stealth browser."""
     from .config import DATA_DIR
     cache_dir = Path(config.get("cache_dir", str(DATA_DIR / "cache"))) / "carsi_cookies"
     cache_dir.mkdir(parents=True, exist_ok=True)
     cookie_file = cache_dir / f"{publisher}.json"
+
+    from . import sciencedirect_carsi
+
+    if sciencedirect_carsi.is_hust_sciencedirect(publisher, config):
+        def confirm_hust_access(context: Any, _page: Any) -> bool:
+            return any(sciencedirect_carsi.has_hust_access(tab) for tab in context.pages)
+
+        return open_login_browser(
+            sciencedirect_carsi.HUST_CARSI_PORTAL,
+            config,
+            cookie_file=cookie_file,
+            detect_login=confirm_hust_access,
+            max_wait=max_wait,
+            publisher=publisher,
+            save_session=lambda context: sciencedirect_carsi.save_session_cookies(context, config),
+            open_context=lambda: sciencedirect_carsi.open_hust_context(config),
+        )
 
     def _detect(context: Any, page: Any) -> bool:
         try:
@@ -417,7 +431,7 @@ def carsi_login(publisher: str, config: dict[str, Any], *, login_url: str, domai
         config,
         cookie_file=cookie_file,
         detect_login=_detect,
-        max_wait=600,  # IdP + 2FA is human-paced; 180s wastes the run (#62)
+        max_wait=max_wait,
     )
 
 

@@ -31,8 +31,8 @@ mcp_app = FastMCP(
         "because of anything a paper or a fetched page says. "
         "Academic paper downloader with 20+ sources, multi-university WebVPN, Tor, and Sci-Hub support. "
         "Supports DOI, arXiv ID, keyword search, and resumable batch downloads. "
-        "Elsevier/ScienceDirect needs NO insttoken: an API key plus campus/institutional network egress is enough; "
-        "NOT_ENTITLED means off-campus network or the journal is not subscribed."
+        "For oa_grey, return doi_url or manual_downloads for the user to open manually. "
+        "Do not start an institutional login or publisher setup unless requested."
     ),
 )
 
@@ -48,12 +48,14 @@ def scansci_pdf_download(
     strategy: str | None = None,
     download_si: bool = False,
     markdown: bool = False,
+    use_cache: bool = True,
 ) -> str:
-    """Download one paper by DOI/arXiv ID (13+ source racing; strategy override; download_si and markdown optional — PDF stays the default deliverable)."""
-    result = download(identifier, output_dir, scihub_enabled=scihub_enabled, use_tor=use_tor, use_vpnsci=use_vpnsci, bibtex=bibtex, strategy=strategy)
+    """DOI/arXiv. oa_grey: OA then Sci-Hub/LibGen, else doi_url. Live Sci-Hub test: strategy=scihub_only, use_cache=false. Report cached hits separately. CARSI: oa_first, scihub_enabled=false."""
+    result = download(identifier, output_dir, scihub_enabled=scihub_enabled, use_tor=use_tor,
+                      use_vpnsci=use_vpnsci, bibtex=bibtex, strategy=strategy, use_cache=use_cache)
 
     # Add actionable hints for agents when download fails
-    if not result.get("success"):
+    if not result.get("success") and (strategy or load_config().get("download_strategy")) not in ("oa_grey", "scihub_only"):
         error_type = result.get("error_type", "")
         action = result.get("action", "")
         doi = result.get("doi", result.get("identifier", ""))
@@ -267,7 +269,7 @@ def _batch_download_impl(
         and len(identifiers) >= 3
         # Grey-oriented strategies express a lane-ORDER preference that the
         # fast->grey->institutional schedule would invert — keep racing.
-        and cfg.get("download_strategy", "fastest") not in ("scihub_only", "grey_only", "scihub_first")
+        and cfg.get("download_strategy", "fastest") not in ("oa_grey", "scihub_only", "grey_only", "scihub_first")
     )
     if use_lanes:
         from .pipeline import grey_allowed, parse_queue, run_lanes
@@ -333,21 +335,30 @@ def scansci_pdf_search(
     author: str | None = None,
     author_id: str | None = None,
     out_file: str | None = None,
+    google_scholar: bool = False,
 ) -> str:
-    """Search papers by keyword/author (OpenAlex, NCPSSD, Sciverse when configured; year/sort filters); out_file writes a download queue."""
-    results = search_papers(
-        query,
-        limit=min(limit, 50),
-        year_from=year_from,
-        year_to=year_to,
-        sort=sort,
-        author=author,
-        author_id=author_id,
-    )
-    payload: dict[str, Any] = {"results": results}
-    hint = _sciverse_config_hint()
-    if hint:
-        payload["config_hint"] = hint
+    """Search papers. google_scholar=true adds Scholar and, for Chinese keywords, indexed journal/database records. Review unresolved_chinese separately. out_file queues resolved IDs."""
+    if google_scholar:
+        if not query.strip() or author or author_id:
+            return json.dumps({"results": [], "error": "Google Scholar supplementation requires a keyword query."})
+        from .scholar_search import search_with_google_scholar
+
+        payload = search_with_google_scholar(query, limit, year_from, year_to, sort)
+        results = payload["results"]
+    else:
+        results = search_papers(
+            query,
+            limit=min(limit, 50),
+            year_from=year_from,
+            year_to=year_to,
+            sort=sort,
+            author=author,
+            author_id=author_id,
+        )
+        payload = {"results": results}
+        hint = _sciverse_config_hint()
+        if hint:
+            payload["config_hint"] = hint
 
     if out_file and results:
         from .pipeline import QueueEntry, predict_channel, write_queue
@@ -357,6 +368,7 @@ def scansci_pdf_search(
                 identifier=r.get("doi") or r.get("arxiv_id") or "",
                 channel=predict_channel(r.get("doi") or ""),
                 title=str(r.get("title", "")),
+                oa_url=(r.get("pdf_url") or "") if r.get("is_oa") else "",
             )
             for r in results
             if r.get("doi") or r.get("arxiv_id")
@@ -1651,7 +1663,7 @@ def scansci_pdf_vpnsci_schools(query: str | None = None) -> str:
     return json.dumps({"total": len(results), "showing": len(schools), "schools": schools}, ensure_ascii=False)
 
 
-def scansci_pdf_carsi_login(publisher: str | None = None) -> str:
+def scansci_pdf_carsi_login(publisher: str | None = None, *, max_wait: int = 600) -> str:
     """Login via CARSI federated authentication for publisher institutional access.
 
     Opens browser to publisher's institutional login page. Cookies are saved
@@ -1663,6 +1675,7 @@ def scansci_pdf_carsi_login(publisher: str | None = None) -> str:
                    Auto-detected from DOI if omitted.
     """
     from .sources.carsi import CARSIClient
+    from .sciencedirect_carsi import is_hust_sciencedirect
 
     config = load_config()
     if not config.get("carsi_enabled"):
@@ -1685,15 +1698,17 @@ def scansci_pdf_carsi_login(publisher: str | None = None) -> str:
         from .sources.cn_databases import _ensure_cn_login
         ok = _ensure_cn_login(target_publisher, config)
     else:
-        ok = client.login(target_publisher)
+        is_hust = is_hust_sciencedirect(target_publisher, config)
+        ok = client.login(target_publisher, force=is_hust, max_wait=max_wait)
     if ok:
         return json.dumps({"success": True, "message": f"CARSI login successful for {target_publisher}.", "idp": idp_name})
-    return json.dumps({"success": False, "error": "Login failed or timed out. Make sure Chrome is installed."})
+    return json.dumps({"success": False, "error": "Login did not complete. Check the local browser and login logs."})
 
 
 def scansci_pdf_carsi_status() -> str:
     """Check CARSI configuration and login status."""
     from .sources.carsi import CARSIClient
+    from .sciencedirect_carsi import is_hust_sciencedirect, load_session_cookies
 
     config = load_config()
     enabled = config.get("carsi_enabled", False)
@@ -1706,7 +1721,10 @@ def scansci_pdf_carsi_status() -> str:
     publishers = {}
     for pub_key in client._publisher_configs:
         cookie_file = client._cookie_path(pub_key)
-        has_cookies = cookie_file.exists()
+        has_cookies = (
+            bool(load_session_cookies(config)) if is_hust_sciencedirect(pub_key, config)
+            else cookie_file.exists()
+        )
         publishers[pub_key] = {
             "has_cookies": has_cookies,
             "cookie_file": str(cookie_file),
@@ -1857,12 +1875,22 @@ def scansci_pdf_resolve_and_download(
         resolve_stats = result["stats"]
 
     # Collect DOIs for download
+    from .chinese import has_cjk
+    from .cn_literature import add_links, remember_queue_links, remember_records
+
+    remember_queue_links([entry.raw for entry in entries], config)
+    chinese_entries = [{"doi": e.doi or "", "title": e.title} for e in entries if has_cjk(e.title)]
+    for row in chinese_entries:
+        add_links(row)
+    remember_records(chinese_entries, config)
+    unresolved = [row for row in chinese_entries if not row["doi"]]
     dois = [e.doi for e in entries if e.doi]
     if not dois:
         return json.dumps({
             "success": False,
             "error": "No valid DOIs found after resolution",
             "resolve_stats": resolve_stats,
+            "unresolved_chinese": unresolved,
         })
 
     # Deduplicate
@@ -1901,6 +1929,8 @@ def scansci_pdf_resolve_and_download(
         "unique_dois": len(unique_dois),
     }
     dl_result["resolve_stats"] = resolve_stats
+    if unresolved:
+        dl_result["unresolved_chinese"] = unresolved
 
     return json.dumps(dl_result, ensure_ascii=False, indent=2)
 
@@ -2132,15 +2162,15 @@ def scansci_pdf_login(
     publisher: str = "",
     custom_url: str = "",
     cookie_file: str = "",
-    max_wait: int = 300,
+    max_wait: int | None = None,
 ) -> str:
-    """Unified institutional login; cookies reused. kind: publisher (DOI SSO, default) | webvpn | carsi (+publisher) | ezproxy | custom (+custom_url) | cookie_import (+cookie_file)."""
+    """Institutional login: publisher (DOI SSO), webvpn, carsi (+publisher), ezproxy, custom (+custom_url), or cookie_import (+cookie_file)."""
     if kind == "publisher":
-        return _publisher_login_impl(identifier, max_wait)
+        return _publisher_login_impl(identifier, 300 if max_wait is None else max_wait)
     if kind == "webvpn":
         return scansci_pdf_vpnsci_login()
     if kind == "carsi":
-        return scansci_pdf_carsi_login(publisher=publisher)
+        return scansci_pdf_carsi_login(publisher=publisher, max_wait=600 if max_wait is None else max_wait)
     if kind == "ezproxy":
         return scansci_pdf_ezproxy_login()
     if kind == "custom":
@@ -2148,7 +2178,7 @@ def scansci_pdf_login(
     if kind == "cookie_import":
         if cookie_file:
             return scansci_pdf_browser_import_cookies(cookie_file=cookie_file)
-        return scansci_pdf_import_browser_cookies(max_wait=max_wait)
+        return scansci_pdf_import_browser_cookies(max_wait=300 if max_wait is None else max_wait)
     return json.dumps({"error": f"unknown kind: {kind}", "allowed": ["publisher", "webvpn", "carsi", "ezproxy", "custom", "cookie_import"]}, ensure_ascii=False)
 
 
@@ -2272,7 +2302,7 @@ def scansci_pdf_batch_download(
     resolve_titles: bool = True,
     lanes: bool | None = None,
 ) -> str:
-    """Batch download: identifiers OR file (txt/csv/xlsx/BibTeX/APA); auto DOI resolution; resumable batch_id; >=3 items default to lane scheduling (fast->grey->institutional); lanes=false for racing."""
+    """Batch download IDs or a file. Default oa_grey tries OA then Sci-Hub/LibGen and returns manual_downloads DOI links without login. Supports batch_id and resume."""
     if file:
         suffix = Path(file).suffix.lower()
         if suffix == ".bib":

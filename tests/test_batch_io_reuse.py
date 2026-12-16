@@ -70,7 +70,7 @@ def test_thread_session_pools_connections():
 def test_batch_tells_download_that_validation_already_happened(monkeypatch, tmp_path):
     from scansci_pdf import identifiers, sources
 
-    monkeypatch.setattr(identifiers, "validate_doi", lambda doi: (True, ""))
+    monkeypatch.setattr(identifiers, "validate_doi", lambda doi, **kwargs: (True, ""))
     # batch_id is derived from the identifiers, so progress from any earlier run
     # of this test would mark them completed and skip the downloads entirely.
     monkeypatch.setattr(
@@ -103,7 +103,7 @@ def test_download_still_validates_on_its_own(monkeypatch, tmp_path):
     """
     from scansci_pdf import identifiers, sources
 
-    monkeypatch.setattr(identifiers, "validate_doi", lambda doi: (False, "DOI not found (404)"))
+    monkeypatch.setattr(identifiers, "validate_doi", lambda doi, **kwargs: (False, "DOI not found (404)"))
 
     result = sources.download("10.1000/missing", output_dir=tmp_path)
 

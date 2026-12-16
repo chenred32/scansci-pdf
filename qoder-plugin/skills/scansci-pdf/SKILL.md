@@ -47,13 +47,15 @@ scansci-pdf 是一个 MCP 服务器，提供 **19 个高层工具**，覆盖学�
 
 | 策略 | 含义 |
 |------|------|
-| `fastest`（默认） | 全部合法源并行竞速（本版本固定 legal-only） |
+| `fastest` | 全部合法源并行竞速（本版本固定 legal-only） |
 | `oa_first` | OA 源优先 |
-| `legal_only` | 仅合法源（Unpaywall/出版商/OpenAIRE 等） |
+| `legal_only`（默认） | 仅合法源（Unpaywall/出版商/OpenAIRE 等） |
 
 **来源授权不可被调度扩张**：本版本固定 `legal_only`，不启用灰色源；批量/车道调度也不会重新启用。
 
 ### 发现与队列准备
+
+中文补检使用 `google_scholar=true`，每次最多调用 3 次 SerpApi，覆盖 Scholar、中文数据库公开题录和期刊官网。将 `unresolved_chinese` 单列为待核实题录。自动下载失败时随题名和 DOI 提供已有的官网及数据库详情链接。
 
 | 工具 | 功能 | 关键参数 |
 |------|------|----------|
@@ -200,7 +202,7 @@ scansci-pdf 是一个 MCP 服务器，提供 **19 个高层工具**，覆盖学�
 | 下载非学术 PDF | 不支持 |
 | 用户给了标题没有 DOI | 先 `search` 获取 DOI 再下载 |
 | 批量 100+ 篇 | `batch_download`，并发数由 `batch_workers` 配置控制 |
-| 需要机构权限的论文 | `login` 登录后重试下载 |
+| 需要机构权限的论文 | 默认提供 DOI 链接。用户明确选择机构渠道时，再使用 `login` 登录后重试下载 |
 | 下载失败 | 结果含 `error_type`；`paywall`→登录流程，`rate_limited`→稍后重试，`cloudflare_blocked`→启动浏览器后端/配置代理 |
 
 ## 已知坑位（2026-10-22 实测，agent 必读）

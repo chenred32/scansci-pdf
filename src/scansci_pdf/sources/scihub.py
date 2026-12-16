@@ -25,7 +25,7 @@ from ..domain_db import (
 )
 from ..log import get_logger
 from ..network import fetch, proxy_dict, select_proxy_for_url, _is_cloudflare_block, USER_AGENT
-from ..pdf_utils import extract_pdf_url_from_html, is_pdf_file, success, _response_looks_pdf
+from ..pdf_utils import extract_pdf_url_from_html, fail, is_pdf_file, success, _response_looks_pdf
 
 # Import compiled core functions if available (Cython .pyd/.so)
 try:
@@ -232,27 +232,41 @@ def _probe_single_domain(domain: str, proxy: str | None, timeout: tuple[int, int
         return (domain, False, 99999.0)
 
 
+def _configured_domains(config: dict[str, Any]) -> list[str]:
+    domains = config.get("scihub_domains") or DEFAULT_SCIHUB_DOMAINS
+    return list(dict.fromkeys(d.rstrip("/") for d in domains if d))
+
+
 def _probe_scihub_domains(config: dict[str, Any]) -> None:
     last_probe = get_probe_timestamp(config)
     now = time.time()
-    if now - last_probe < _PROBE_TTL_HOURS * 3600:
-        return
-
-    proxy = select_proxy_for_url("https://sci-hub.mksa.top", config)
-    domains = config.get("scihub_domains") or DEFAULT_SCIHUB_DOMAINS
+    domains = _configured_domains(config)
+    age = now - last_probe
+    if age < _PROBE_TTL_HOURS * 3600:
+        # A temporary outage must not suppress a recheck for four hours.
+        if age < 300 or any(s.get("reachable") for d, s in load_stats(config).items() if d in domains):
+            return
     timeout = (5, 10)
 
-    with ThreadPoolExecutor(max_workers=_SCIHUB_PROBE_WORKERS) as pool:
-        futures = {pool.submit(_probe_single_domain, d, proxy, timeout): d for d in domains}
+    pool = ThreadPoolExecutor(max_workers=_SCIHUB_PROBE_WORKERS)
+    try:
+        futures = {pool.submit(_probe_single_domain, d, select_proxy_for_url(d, config), timeout): d for d in domains}
         for future in as_completed(futures, timeout=15):
             domain, ok, latency = future.result()
             update_probe(domain, ok, round(latency, 1), config)
+    except TimeoutError:
+        # A slow homepage probe must not cancel the DOI attempts.
+        log.info("   Sci-Hub: probe deadline reached, using available mirror results")
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
 
     set_probe_timestamp(config)
 
 
 def _is_browser_available(config: dict[str, Any]) -> bool:
     """Check if browser is available. Returns False in asyncio context."""
+    if config.get("download_strategy") == "oa_grey":
+        return False
     # A running asyncio loop normally means "user asyncio code — the Playwright
     # sync API cannot serve it". Exception: our persistent pool workers, where
     # the loop was created by the sync API itself (browser_engine tracks it).
@@ -388,7 +402,7 @@ def _solve_altcha_and_reload(
         # Extract PDF URL
         pdf_url = extract_pdf_url_from_html(html, landing_url)
         if pdf_url:
-            log.info(f"   [altcha] found PDF: {pdf_url[:80]}")
+            log.info("   [altcha] found PDF on %s", urllib.parse.urlsplit(pdf_url).hostname)
             if download_pdf_via_browser(pdf_url, output_path, config):
                 if is_pdf_file(output_path):
                     _note_wall_success(domain, config)
@@ -539,7 +553,7 @@ def _browser_first_download(
         # Extract PDF URL from HTML
         pdf_url = extract_pdf_url_from_html(html, solution.get("url", landing_url))
         if pdf_url:
-            log.info(f"   [browser-first] found PDF: {pdf_url[:80]}")
+            log.info("   [browser-first] found PDF on %s", urllib.parse.urlsplit(pdf_url).hostname)
             # Download via browser (handles Cloudflare on PDF host too)
             if download_pdf_via_browser(pdf_url, output_path, config):
                 # Retry is_pdf_file check — browser may still be flushing to disk
@@ -565,7 +579,7 @@ def _browser_first_download(
 
         log.info(f"   [browser-first] no PDF found in response")
         if fail_notes is not None:
-            fail_notes.append("not_in_library(no pdf in response)")
+            fail_notes.append("browser_no_pdf")
         return None
     except Exception as e:
         log.info(f"   [browser-first] error: {e}")
@@ -611,10 +625,11 @@ def try_scihub_domain(
         # Fallback to browser on Cloudflare/403/CAPTCHA
         if resp.status_code in (403, 503) or _is_cloudflare_block(resp):
             _mark_browser_required(domain, config)
+            reason = f"http_{resp.status_code}" + ("_challenge" if _is_cloudflare_block(resp) else "")
             resp = _try_browser(landing_url, config, resp)
             if resp is None:
                 if fail_notes is not None:
-                    fail_notes.append("challenge(browser bypass failed)")
+                    fail_notes.append(reason)
                 return None
 
         if resp.status_code >= 400:
@@ -667,7 +682,7 @@ def try_scihub_domain(
         pdf_url = extract_pdf_url_from_html(html.decode("utf-8", errors="ignore"), resp.url)
         if not pdf_url:
             if fail_notes is not None:
-                fail_notes.append("not_in_library(no pdf url)")
+                fail_notes.append("no_pdf_link")
             return None
         result = download_pdf_from_scihub(pdf_url, output_path, config, f"Sci-Hub({domain})",
                                           use_tor=use_tor, cookies=resp.cookies, referer=landing_url)
@@ -675,10 +690,10 @@ def try_scihub_domain(
             result["doi"] = doi
             result["identifier"] = doi
         elif fail_notes is not None:
-            fail_notes.append("not_in_library(pdf download failed)")
+            fail_notes.append("pdf_download_failed")
         return result
     except Exception as e:
-        log.warning("   [scihub] %s HTTP lane failed: %r", domain, e, exc_info=True)
+        log.warning("   [scihub] %s HTTP lane failed: %s", urllib.parse.urlsplit(domain).hostname, type(e).__name__)
         if fail_notes is not None:
             fail_notes.append(f"network({type(e).__name__})")
         return None
@@ -884,7 +899,7 @@ def try_scihub(doi: str, output_path: Path, config: dict[str, Any], use_tor: boo
                 log.info(f"   Sci-Hub: recovered PDF after {type(e).__name__}")
                 return {"success": True, "identifier": doi, "doi": doi,
                         "file": str(output_path), "source": "Sci-Hub(recovered)"}
-        return None
+        return fail(doi, f"Sci-Hub: {type(e).__name__}", error_type="scihub_error")
 
 
 def _try_scihub_impl(doi: str, output_path: Path, config: dict[str, Any], use_tor: bool = False) -> dict[str, Any] | None:
@@ -899,7 +914,7 @@ def _try_scihub_impl(doi: str, output_path: Path, config: dict[str, Any], use_to
     # path below still works; browser is only tried when explicitly enabled
     # or as a Cloudflare/ALTCHA challenge fallback.
     if config.get("scihub_browser_first_enabled", False) and _is_browser_available(config):
-        configured_domains = config.get("scihub_domains") or DEFAULT_SCIHUB_DOMAINS
+        configured_domains = _configured_domains(config)
         browser_domains = [d for d in configured_domains[:5] if not _wall_guard(d, config)]
         if not browser_domains:
             browser_domains = [d for d in configured_domains[:5]]  # all cooling down — try anyway, paced
@@ -924,15 +939,19 @@ def _try_scihub_impl(doi: str, output_path: Path, config: dict[str, Any], use_to
                 return result
 
     _probe_scihub_domains(config)
-    all_domains = config.get("scihub_domains") or DEFAULT_SCIHUB_DOMAINS
+    all_domains = _configured_domains(config)
     stats = load_stats(config)
 
-    # Track failure reason for better diagnostic messages
-    _failure_reason = "all domains unreachable"
-    _any_reachable = False
-    _any_browser_tried = False
-    fail_notes: list[str] = []
+    # Keep reasons per mirror. Never copy exception text, credentials or URL paths into MCP.
+    notes: dict[str, list[str]] = {}
 
+    def failed() -> dict[str, Any]:
+        reasons = []
+        for mirror, events in notes.items():
+            host = urllib.parse.urlsplit(mirror).hostname or "mirror"
+            reasons.append(f"{host}: {', '.join(events) or 'no_result'}")
+        return fail(doi, "Sci-Hub: " + ("; ".join(reasons) or "no available mirrors"),
+                    error_type="scihub_failed")
 
     if _HAS_COMPILED_CORE:
         domains = _select_domains_compiled(all_domains, stats, _is_browser_domain)
@@ -981,19 +1000,23 @@ def _try_scihub_impl(doi: str, output_path: Path, config: dict[str, Any], use_to
         cooldown_domains.sort(key=_domain_score, reverse=True)
         domains = cooldown_domains[:3]
     log.info(f"   Sci-Hub domains to try: {domains}")
+    if not domains:
+        return failed()
+    notes = {d: [] for d in domains}
 
     if len(domains) == 1:
         try:
             result = try_scihub_domain(doi, domains[0], output_path, config, use_tor=use_tor,
-                                       fail_notes=fail_notes)
+                                       fail_notes=notes[domains[0]])
             if result:
                 record_result(domains[0], True, config)
                 return result
             record_result(domains[0], False, config)
-        except Exception:
+        except Exception as exc:
+            notes[domains[0]].append(type(exc).__name__)
             record_result(domains[0], False, config)
         log.info(f"   Sci-Hub: only domain {domains[0]} failed")
-        return None
+        return failed()
 
     # Try best domain first with short timeout
     best_domain = domains[0]
@@ -1001,7 +1024,7 @@ def _try_scihub_impl(doi: str, output_path: Path, config: dict[str, Any], use_to
     log.info(f"   Sci-Hub: trying {best_domain} first...")
     try:
         result = _race_pool(config).submit(
-            try_scihub_domain, doi, best_domain, best_output, config, use_tor, fail_notes
+            try_scihub_domain, doi, best_domain, best_output, config, use_tor, notes[best_domain]
         ).result()
         if result and result.get("success"):
             final_path = Path(result.get("file", ""))
@@ -1015,7 +1038,8 @@ def _try_scihub_impl(doi: str, output_path: Path, config: dict[str, Any], use_to
             record_result(best_domain, True, config)
             return result
         record_result(best_domain, False, config)
-    except Exception:
+    except Exception as exc:
+        notes[best_domain].append(type(exc).__name__)
         record_result(best_domain, False, config)
 
     # Best domain failed - race remaining domains
@@ -1031,13 +1055,14 @@ def _try_scihub_impl(doi: str, output_path: Path, config: dict[str, Any], use_to
     futures = {}
     for domain in remaining:
         src_output = output_path.parent / f"{output_path.stem}_scihub_{domain.split('//')[1].replace('.', '_')}.pdf"
-        futures[pool.submit(try_scihub_domain, doi, domain, src_output, config, use_tor, fail_notes)] = (domain, src_output)
+        futures[pool.submit(try_scihub_domain, doi, domain, src_output, config, use_tor, notes[domain])] = (domain, src_output)
     try:
         for future in as_completed(futures, timeout=10):
             domain, src_output = futures[future]
             try:
                 result = future.result(timeout=1)
-            except Exception:
+            except Exception as exc:
+                notes[domain].append(type(exc).__name__)
                 result = None
             if result and result.get("success"):
                 final_path = Path(result.get("file", ""))
@@ -1064,6 +1089,9 @@ def _try_scihub_impl(doi: str, output_path: Path, config: dict[str, Any], use_to
                     except OSError:
                         pass
     except TimeoutError:
+        for future, (domain, _) in futures.items():
+            if not future.done():
+                notes[domain].append("timeout")
         log.info("   Sci-Hub: backup domains timed out")
     for _, src_output in futures.values():
         if src_output.exists():
@@ -1077,10 +1105,4 @@ def _try_scihub_impl(doi: str, output_path: Path, config: dict[str, Any], use_to
         log.info("   Sci-Hub: all clearnet domains failed, retrying via Tor...")
         return try_scihub(doi, output_path, config, use_tor=True)
 
-    if fail_notes:
-        from collections import Counter
-        summary = ", ".join(f"{k}×{v}" for k, v in Counter(fail_notes).most_common())
-        log.warning(f"   Sci-Hub: all domains failed for {doi} ({summary})")
-    else:
-        log.warning(f"   Sci-Hub: all domains failed for {doi}. Check: 1) network connectivity 2) Tor status (scansci-pdf tor_start)")
-    return None
+    return failed()

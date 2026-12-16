@@ -152,4 +152,4 @@ def test_default_profile_keeps_grey_available():
     # The open-source package keeps the capability; only the Qoder profile
     # turns it off. This guards against accidentally flipping the default.
     assert config_mod.DEFAULT_CONFIG["scihub_enabled"] is True
-    assert config_mod.DEFAULT_CONFIG["download_strategy"] == "fastest"
+    assert config_mod.DEFAULT_CONFIG["download_strategy"] == "oa_grey"

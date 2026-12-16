@@ -25,14 +25,17 @@ def try_openalex_oa(doi: str, output_path: Path, config: dict[str, Any]) -> dict
         oa = payload.get("open_access", {})
         if not oa.get("is_oa"):
             return None
-        pdf_url = oa.get("oa_url") or ""
+        indexed_pdf = (payload.get("best_oa_location") or {}).get("pdf_url") or ""
+        pdf_url = indexed_pdf or oa.get("oa_url") or ""
         if not pdf_url:
             primary = payload.get("primary_location", {})
             if isinstance(primary, dict):
                 pdf_url = primary.get("pdf_url") or ""
-        if pdf_url and is_plausible_pdf_url(pdf_url):
+        if pdf_url.startswith(("https://", "http://")) and (indexed_pdf or is_plausible_pdf_url(pdf_url)):
             polite_delay(config)
-            result = download_pdf(pdf_url, output_path, config, "OpenAlexOA")
+            # An explicit OpenAlex PDF field can point to repository download
+            # endpoints without a .pdf suffix. download_pdf validates the bytes.
+            result = download_pdf(pdf_url, output_path, config, "OpenAlexOA", require_pdf_like_url=not indexed_pdf)
             if result:
                 result["doi"] = doi
                 result["identifier"] = doi

@@ -415,8 +415,9 @@ def entries_from_table(rows: list[dict[str, str]]) -> list[QueueEntry]:
     """
     if not rows:
         return []
-    cols = list(rows[0].keys())
-    doi_col = next((c for c in cols if re.search(r"\bdoi\b", c, re.I)), None)
+    cols = [c for c in rows[0] if isinstance(c, str)]
+    doi_col = next((c for c in cols if c.lstrip("# ").lower() == "identifier"
+                    or re.search(r"\bdoi\b", c, re.I)), None)
     if doi_col is None:
         for c in cols:
             if any(DOI_RE.search(str(v)) for v in (r.get(c, "") for r in rows[:20])):
@@ -427,10 +428,11 @@ def entries_from_table(rows: list[dict[str, str]]) -> list[QueueEntry]:
     oa_url_col = next((c for c in cols if re.search(r"oa.?url", c, re.I)), None)
     entries: list[QueueEntry] = []
     for r in rows:
+        title = str(r.get(title_col) or "").strip() if title_col else ""
         raw_val = str(r.get(doi_col, "")).strip() if doi_col else ""
         ident = extract_identifier(raw_val) if raw_val else None
         if not ident:
-            entries.append(QueueEntry(raw=str(r)[:200], unresolved=True))
+            entries.append(QueueEntry(raw=str(r)[:200], title=title, unresolved=True))
             continue
         channel = (str(r.get(channel_col, "") or "").strip()
                    if channel_col else "") or predict_channel(ident)
@@ -440,7 +442,7 @@ def entries_from_table(rows: list[dict[str, str]]) -> list[QueueEntry]:
             identifier=ident,
             channel=channel,
             oa_url=oa_url,
-            title=(str(r.get(title_col, "") or "") if title_col else ""),
+            title=title,
         ))
     return entries
 

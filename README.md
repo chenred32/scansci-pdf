@@ -17,6 +17,14 @@
   <a href="#进阶参考">进阶参考</a>
 </p>
 
+## 这个分支的改动
+
+本仓库基于 [Rimagination/scansci-pdf](https://github.com/Rimagination/scansci-pdf) 维护。请从[本仓库的发布页](https://github.com/chenred32/scansci-pdf/releases)下载源码。PyPI 上的同名包由上游维护。
+
+- 新配置默认使用 `oa_grey`，依次尝试开放全文和已启用的 Sci-Hub、LibGen。自动获取失败时返回 DOI 链接。已有配置保留原下载策略。
+- MCP 单篇下载支持 `use_cache=false`，可跳过本地 PDF 和索引读取。指定 `strategy="scihub_only"` 时仅复用来源为 Sci-Hub 的文件。检查 `cached` 和 `source_failures` 可区分历史命中、验证页和网络故障。
+- 支持中文期刊官网全文核验、TSV 队列导入、可选的 Google Scholar 补检和已授权的 CARSI 会话复用。详见[技术参考](docs/REFERENCE.md)。
+
 ## 这是什么
 
 **ScanSci PDF 是面向 AI Agent 的学术文献获取与发现工具。**给它 DOI、arXiv ID、文章链接、文献清单，或一个研究问题；它会按当前配置查找候选来源，并尝试获取可访问的文献，把结果整理为 PDF、引用和附件。
@@ -52,7 +60,7 @@
 将下面这句话发给 Codex、Claude Code、Cursor、Qoder 或 ZCode 等 Agent：
 
 ```text
-帮我安装或更新这个插件：https://github.com/Rimagination/scansci-pdf
+帮我从 https://github.com/chenred32/scansci-pdf 的最新 Release 安装源码，并让 MCP 使用这个版本。
 ```
 
 DeepSeek Harness 可从插件管理界面安装 `scansci-pdf`。安装完成后，先检查本机环境：
@@ -69,10 +77,10 @@ scansci-pdf check
 
 ### CLI / MCP
 
-需要 Python 3.11 或更新版本。基础安装和单篇下载示例：
+需要 Python 3.11 或更新版本。解压发布页的源码包，在包含 `pyproject.toml` 的目录中使用独立虚拟环境执行以下命令。
 
 ```bash
-python -m pip install scansci-pdf
+python -m pip install .
 scansci-pdf check
 scansci-pdf get 10.1038/nature12373
 ```

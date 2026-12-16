@@ -75,7 +75,7 @@ def normalize_doi_unicode(value: str) -> str | None:
     return None
 
 
-def validate_doi(doi: str) -> tuple[bool, str]:
+def validate_doi(doi: str, *, follow_redirects: bool = True) -> tuple[bool, str]:
     """Check if a DOI resolves via doi.org. Returns (valid, resolved_url or error).
 
     Chinese-registered DOIs (10.3969 / CNKI) are accepted without a doi.org
@@ -96,12 +96,14 @@ def validate_doi(doi: str) -> tuple[bool, str]:
         resp = thread_session().head(
             f"https://doi.org/{urllib.parse.quote(doi, safe='')}",
             timeout=10,
-            allow_redirects=True,
+            allow_redirects=follow_redirects,
             headers={"User-Agent": "scansci-pdf/1.1"},
         )
         if resp.status_code == 200:
             return True, resp.url
         elif resp.status_code == 404:
+            if resp.history and urllib.parse.urlsplit(resp.url).hostname not in ("doi.org", "dx.doi.org"):
+                return True, "DOI resolved, but the publisher landing page returned 404"
             return False, "DOI not found (404)"
         else:
             return True, f"status={resp.status_code}"

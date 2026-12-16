@@ -39,7 +39,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "cache_dir": str(DATA_DIR / "cache"),
     "network_proxy": "",
     "proxy_pool": "",  # 逗号分隔的代理列表；非空时批量下载按代理轮换出口 IP
-    "download_strategy": "fastest",  # fastest / grey_only(all 3 grey) / scihub_only(Sci-Hub only) / scihub_first / oa_first / legal_only
+    "download_strategy": "oa_grey",  # Noninteractive OA, then grey sources, then a manual DOI link.
     "race_mode": "hedge",  # hedge: score-ordered staggered cascade (fewer requests, less anti-bot heat) / full: flat parallel race
     "hedge_delay_seconds": 1.5,  # hedged cascade: wait this long before widening to the next lane
     "batch_default_lanes": True,  # batch downloads default to pretriage + channel-lane scheduling (fast HTTP -> grey -> institutional)
@@ -223,7 +223,7 @@ _VALIDATION_RULES: dict[str, tuple[type, Any, Any]] = {
     "sciverse_timeout_seconds": (int, 5, 300),
 }
 
-_VALID_STRATEGIES = frozenset({"fastest", "scihub_first", "scihub_only", "grey_only", "oa_first", "legal_only"})
+_VALID_STRATEGIES = frozenset({"oa_grey", "fastest", "scihub_first", "scihub_only", "grey_only", "oa_first", "legal_only"})
 
 
 def update_config(key: str, value: str) -> dict[str, Any]:

@@ -51,12 +51,17 @@ def parse_paper_list(file_path: str | Path) -> list[PaperEntry]:
 
 
 def _entries_from_queue(queue_entries) -> list[PaperEntry]:
-    """Convert pipeline QueueEntry objects to PaperEntry (skipping unresolved)."""
+    """Retain title-only rows and the download hints of exported queues."""
     out = []
     for e in queue_entries:
         if e.unresolved or not e.identifier:
+            if e.title:
+                out.append(PaperEntry(title=e.title, raw=e.raw))
             continue
-        out.append(PaperEntry(title=e.title, doi=e.identifier, raw=e.raw or e.identifier))
+        raw = e.raw or e.identifier
+        if e.oa_url:
+            raw = "\t".join((e.identifier, e.channel, e.oa_url))
+        out.append(PaperEntry(title=e.title, doi=e.identifier, raw=raw))
     return out
 
 
@@ -194,10 +199,20 @@ def _parse_bib_to_entries(content: str) -> list[PaperEntry]:
 
 
 def _parse_doi_list(content: str) -> list[PaperEntry]:
-    """Parse plain text DOI list."""
+    """Accept DOI lists, exported queues, and one Chinese title per line."""
+    from .chinese import has_cjk, normalize_doi_loose
+
     entries = []
-    for part in re.split(r"[,\n;]+", content):
-        doi = part.strip()
-        if re.match(r"^10\.\d{4,}/", doi):
-            entries.append(PaperEntry(doi=doi, raw=doi))
+    for raw in content.splitlines():
+        line = raw.strip().lstrip("\ufeff")
+        if not line or line.startswith("#"):
+            continue
+        first = line.partition("\t")[0]
+        if has_cjk(first) and not re.search(r"10\.\d{4,}/", first):
+            entries.append(PaperEntry(title=first, raw=line))
+            continue
+        for part in re.split(r"[,;]+", first):
+            doi = normalize_doi_loose(part)
+            if re.fullmatch(r"10\.\d{4,}/\S+", doi):
+                entries.append(PaperEntry(doi=doi, raw=line))
     return entries

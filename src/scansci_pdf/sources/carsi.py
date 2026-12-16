@@ -20,6 +20,7 @@ import requests
 
 from ..config import DATA_DIR
 from ..log import get_logger
+from ..sciencedirect_carsi import download_with_saved_session, is_hust_sciencedirect
 from ..publisher_strategies import (
     _IDP_MAP,
     _AUTH_KEYWORDS,
@@ -65,7 +66,7 @@ def detect_publisher(url: str) -> str | None:
     configs = _load_publisher_configs()
     for key, cfg in configs.items():
         for domain in cfg.domains:
-            if domain in hostname:
+            if hostname == domain or hostname.endswith(f".{domain}"):
                 return key
     return None
 
@@ -99,14 +100,14 @@ class CARSIClient:
             self._sessions[publisher] = sess
         return self._sessions[publisher]
 
-    def login(self, publisher: str, force: bool = False) -> bool:
+    def login(self, publisher: str, force: bool = False, *, max_wait: int = 600) -> bool:
         """Ensure we have a valid CARSI session for the given publisher."""
         with self._login_lock:
             if not force and self._try_load_cookies(publisher):
                 log.info(f"   [CARSI] Loaded saved cookies for {publisher}")
                 return True
             log.info(f"   [CARSI] No valid session for {publisher}. Opening browser...")
-            return self._browser_login(publisher)
+            return self._browser_login(publisher, max_wait=max_wait)
 
     def fetch(self, url: str, **kwargs) -> requests.Response | None:
         """Fetch a URL using CARSI-authenticated session."""
@@ -135,6 +136,9 @@ class CARSIClient:
         publisher = detect_publisher(article_url)
         if not publisher:
             return None
+        if is_hust_sciencedirect(publisher, self.config):
+            with self._login_lock:
+                return download_with_saved_session(doi, output_path, self.config, article_url=article_url)
         cfg = self._publisher_configs.get(publisher)
         if not cfg:
             return None
@@ -513,7 +517,7 @@ class CARSIClient:
         except requests.RequestException:
             return False
 
-    def _browser_login(self, publisher: str) -> bool:
+    def _browser_login(self, publisher: str, *, max_wait: int = 600) -> bool:
         """Login via CARSI using browser."""
         cfg = self._publisher_configs.get(publisher)
         if not cfg:
@@ -522,7 +526,10 @@ class CARSIClient:
 
         try:
             from ..browser_login import carsi_login
-            return carsi_login(publisher, self.config, login_url=cfg.login_url, domains=cfg.domains)
+            return carsi_login(
+                publisher, self.config, login_url=cfg.login_url, domains=cfg.domains,
+                max_wait=max_wait,
+            )
         except Exception as exc:
             log.error(f"   [CARSI] browser login failed: {exc}")
             return False

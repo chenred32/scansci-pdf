@@ -78,7 +78,7 @@ def is_suspicious_pdf(path: Path) -> bool:
         if size < 50_000:
             return True
         try:
-            import fitz  # type: ignore[import-not-found]
+            import pymupdf
         except Exception:
             # No pymupdf: fall back to the cheap regex heuristic
             with path.open("rb") as fh:
@@ -88,7 +88,7 @@ def is_suspicious_pdf(path: Path) -> bool:
             pages = len(re.findall(rb"/Type\s*/Page\b", content))
             return pages <= 1
         try:
-            with fitz.open(path) as doc:
+            with pymupdf.open(path) as doc:
                 return int(doc.page_count) <= 1
         except Exception:
             return True  # unreadable PDF — treat as suspicious
@@ -202,6 +202,12 @@ def download_pdf(
     referer: str = "",
     browser_ua: bool = False,
 ) -> dict[str, Any] | None:
+    if config.get("download_strategy") == "oa_grey":
+        # Aggregators can list DOI landing pages or publisher API URLs as full text.
+        host = (urllib.parse.urlsplit(url).hostname or "").lower().rstrip(".")
+        if any(host == domain or host.endswith("." + domain)
+               for domain in ("doi.org", "elsevier.com", "sciencedirect.com")):
+            return None
     if require_pdf_like_url and not is_plausible_pdf_url(url):
         return None
 

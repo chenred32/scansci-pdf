@@ -78,7 +78,7 @@ def load_stats(config: dict[str, Any]) -> dict[str, dict[str, Any]]:
                 "fail": row["fail"],
                 "last_fail_time": row["last_fail"],
                 "fail_streak": row["fail_streak"],
-                "avg_latency_ms": row["avg_latency"],
+                "avg_latency_ms": row["avg_latency"] if row["avg_latency"] is not None else 5000,
                 "reachable": bool(row["reachable"]) if row["reachable"] is not None else None,
             }
         # Also load probe metadata
@@ -96,15 +96,17 @@ def record_result(domain: str, ok: bool, config: dict[str, Any]) -> None:
     with _conn(config) as conn:
         now = time.time()
         conn.execute("""
-            INSERT INTO domain_stats (domain, success, fail, last_fail, fail_streak, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO domain_stats (domain, success, fail, last_fail, fail_streak, updated_at, reachable)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(domain) DO UPDATE SET
                 success     = success + excluded.success,
                 fail        = fail + excluded.fail,
                 last_fail   = CASE WHEN excluded.fail > 0 THEN excluded.last_fail ELSE last_fail END,
                 fail_streak = CASE WHEN excluded.fail > 0 THEN fail_streak + 1 ELSE 0 END,
+                reachable   = COALESCE(excluded.reachable, reachable),
+                avg_latency = CASE WHEN excluded.success > 0 AND reachable = 0 THEN NULL ELSE avg_latency END,
                 updated_at  = excluded.updated_at
-        """, (domain, 1 if ok else 0, 0 if ok else 1, now if not ok else 0, 1 if not ok else 0, now))
+        """, (domain, int(ok), int(not ok), now if not ok else 0, int(not ok), now, 1 if ok else None))
         conn.commit()
 
 

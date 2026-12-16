@@ -43,15 +43,18 @@ scansci-pdf 是一个 MCP 服务器，提供 **20 个高层工具**，覆盖学�
 
 | 策略 | 含义 |
 |------|------|
-| `fastest`（默认） | 全部源并行竞速（含灰色源，若 `scihub_enabled=true`） |
+| `oa_grey`（本地版默认） | 先查开放全文，再用 Sci-Hub 和 LibGen。未命中时直接给用户 `doi_url` 或批量 `manual_downloads`，跳过登录和出版商配置 |
+| `fastest` | 全部源并行竞速（含灰色源，若 `scihub_enabled=true`） |
 | `oa_first` | OA 源优先，失败后回退灰色源 |
 | `scihub_first` | 灰色源优先，失败后回退合法源 |
-| `scihub_only` | 仅 Sci-Hub |
+| `scihub_only` | 仅 Sci-Hub。单篇 MCP 在线实测传 `use_cache=false`，单列缓存命中。失败时查看 `source_failures`，验证页或超时无法证明未收录 |
 | `legal_only` | 仅合法源（Unpaywall/出版商/OpenAIRE 等），不碰 Sci-Hub/LibGen |
 
 **来源授权不可被调度扩张**：用户显式设置 `scihub_enabled=false` 或 `legal_only` 时，任何批量/车道调度都不会重新启用灰色源；只有显式 `--scihub`/`scihub_enabled=true` 或全局策略允许时才启用。
 
 ### 发现与队列准备
+
+中文补检使用 `google_scholar=true`，每次最多调用 3 次 SerpApi，覆盖 Scholar、中文数据库公开题录和期刊官网。将 `unresolved_chinese` 单列为待核实题录。自动下载失败时随题名和 DOI 提供已有的官网及数据库详情链接。
 
 | 工具 | 功能 | 关键参数 |
 |------|------|----------|
@@ -207,7 +210,7 @@ scansci-pdf 是一个 MCP 服务器，提供 **20 个高层工具**，覆盖学�
 | 下载非学术 PDF | 不支持 |
 | 用户给了标题没有 DOI | 先 `search` 获取 DOI 再下载 |
 | 批量 100+ 篇 | `batch_download`，并发数由 `batch_workers` 配置控制 |
-| 需要机构权限的论文 | `login` 登录后重试下载 |
+| 需要机构权限的论文 | 默认提供 DOI 链接。用户明确选择机构渠道时，再使用 `login` 登录后重试下载 |
 | 下载失败 | 结果含 `error_type`；`paywall`→登录流程，`rate_limited`→稍后重试，`cloudflare_blocked`→启动浏览器后端/配置代理 |
 
 ## 已知坑位（2026-10-22 实测，agent 必读）

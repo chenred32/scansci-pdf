@@ -59,9 +59,11 @@ def test_default_strategy_accepts_any_record():
     assert _index_strategy_compatible({"file": "x", "strategy": ""}, config)
 
 
-def test_explicit_strategy_requires_matching_record():
+def test_scihub_only_requires_actual_source():
     config = {"download_strategy": "scihub_only"}
-    assert _index_strategy_compatible({"file": "x", "strategy": "scihub_only"}, config)
+    assert _index_strategy_compatible({"file": "x", "source": "Sci-Hub(example)"}, config)
+    assert not _index_strategy_compatible({"file": "x", "strategy": "scihub_only"}, config)
+    assert not _index_strategy_compatible({"source": "CARSI", "strategy": "scihub_only"}, config)
     assert not _index_strategy_compatible({"file": "x", "strategy": "fastest"}, config)
     assert not _index_strategy_compatible({"file": "x", "strategy": ""}, config)
 

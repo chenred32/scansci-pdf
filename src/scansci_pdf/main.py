@@ -70,6 +70,8 @@ def check_deps() -> None:
 def login(
     login_type: str = typer.Option("cookies", help="Login type: cookies, webvpn, carsi, ezproxy, custom"),
     url: str = typer.Option("", help="URL to open (for cookies/custom type)"),
+    publisher: str = typer.Option("sciencedirect", help="Publisher key for CARSI login"),
+    max_wait: int = typer.Option(600, min=1, help="Seconds to wait for manual CARSI authentication"),
 ) -> None:
     """Log in to your institution via stealth browser. Cookies are saved for all future downloads."""
     from .config import load_config
@@ -92,6 +94,11 @@ def login(
         from .browser_login import ezproxy_login
         success = ezproxy_login(config)
         raise typer.Exit(0 if success else 1)
+    elif login_type == "carsi":
+        from .server import scansci_pdf_carsi_login
+        result = json.loads(scansci_pdf_carsi_login(publisher, max_wait=max_wait))
+        print(f"  {result.get('message') or result.get('error', 'CARSI login failed')}")
+        raise typer.Exit(0 if result.get("success") else 1)
     elif login_type == "custom":
         if not url:
             print("  Error: --url is required for login_type=custom")
@@ -111,7 +118,7 @@ def get_paper(
     identifier: str = typer.Argument(help="DOI or arXiv ID"),
     output: str = typer.Option(".", help="Output directory (default: current directory)"),
     no_bibtex: bool = typer.Option(False, help="Skip BibTeX citation"),
-    strategy: str = typer.Option("", help="Override download strategy: fastest, grey_only(all 3 grey sources), scihub_only(Sci-Hub only), scihub_first, oa_first, legal_only"),
+    strategy: str = typer.Option("", help="Override strategy: oa_grey (default), fastest, grey_only, scihub_only, scihub_first, oa_first, legal_only"),
     si: bool = typer.Option(False, "--si", help="Also fetch Supplementary Information attachments"),
     md: bool = typer.Option(False, "--md", help="Also export the PDF as agent-ready markdown"),
 ) -> None:
@@ -119,11 +126,12 @@ def get_paper(
     from .sources import download
     from .config import load_config, update_config
 
+    manual_fallback = (strategy or load_config().get("download_strategy")) == "oa_grey"
     result = download(
         identifier, output,
         # None = follow the active config/profile. The Qoder edition forces
         # legal_only, so an explicit True here would break that guarantee.
-        scihub_enabled=None, use_tor=True, use_vpnsci=True,
+        scihub_enabled=None, use_tor=not manual_fallback, use_vpnsci=not manual_fallback,
         bibtex=not no_bibtex,
         strategy=strategy if strategy else None,
     )
@@ -143,6 +151,8 @@ def get_paper(
             print(f"  SI files: {len(si_files)}")
             for f in si_files:
                 print(f"    {f}")
+    elif result.get("doi_url"):
+        print(result["doi_url"])
     else:
         reason = (result.get("reason") or result.get("error")
                   or result.get("error_type") or "unknown")
@@ -156,7 +166,7 @@ def get_paper(
         hint = result.get('agent_hint', '')
         if hint:
             print(f"  Hint: {hint}")
-        else:
+        elif not manual_fallback:
             print(f"  Hint: 运行 scansci-pdf login 配置机构代理，或检查网络连接")
 
 
@@ -388,10 +398,23 @@ def fetch_paper_cmd(
     format: str = typer.Option("markdown", help="Output format: markdown, json, text"),
     no_cache: bool = typer.Option(False, "--no-cache", help="Skip cache"),
 ) -> None:
-    """Fetch a paper via 7-step institutional cascade.
-    
-    Cascade: cache → OA → Elsevier API → DOI resolve → CARSI → publisher → browser → gateway.
-    """
+    """Fetch a paper using the configured download strategy."""
+    from .config import load_config
+
+    if load_config().get("download_strategy") == "oa_grey":
+        from .pipeline import extract_identifier
+        from .sources import download
+
+        paper_id = extract_identifier(identifier) or identifier
+        result = download(paper_id, output, use_cache=not no_cache)
+        if format == "json":
+            print(json.dumps(result, ensure_ascii=False))
+        elif result.get("success"):
+            print(f"{result['file']} ({result['source']})")
+        else:
+            print(result.get("doi_url") or result.get("error") or result.get("reason"))
+        return
+
     from .institutional.config_adapter import ConfigAdapter
     from .institutional.fetcher import PaperFetcher
 
@@ -443,7 +466,7 @@ def batch_fetch_cmd(
     lanes: bool = typer.Option(True, "--lanes/--no-lanes", help="Channel-lane scheduling (default on): pretriage + Elsevier API/OA/MDPI fast lane -> grey racing -> institutional cascade. --no-lanes falls back to per-item racing"),
     retry: str = typer.Option("", "--retry", help="Retry failed identifiers from a previous batch_results.json"),
 ) -> None:
-    """Batch fetch papers. Default: institutional cascade. Use --scihub for grey-source racing."""
+    """Batch fetch papers. The oa_grey default returns DOI links for manual downloads."""
     import json as _json
     from .config import load_config as _load_config
 
@@ -484,6 +507,20 @@ def batch_fetch_cmd(
     from .pipeline import collect_failures, grey_allowed, run_lanes
 
     _cfg = _load_config()
+    if _cfg.get("download_strategy") == "oa_grey":
+        from .cn_literature import remember_queue_links
+        from .sources import batch_download
+
+        if entries:
+            remember_queue_links([f"{e.identifier}\t{e.channel}\t{e.oa_url}" for e in entries], _cfg)
+        results = batch_download(dois, output_dir=output, scihub_enabled=True if scihub else None, fallbacks=fallbacks)
+        print(f"  Downloaded: {results['succeeded']}/{results['unique']}")
+        for url in results.get("manual_downloads", []):
+            print(url)
+        if format == "json":
+            _write_retry_file(output, results)
+            _atomic_write_json(Path(output) / "batch_results.json", results)
+        return
     _grey_oriented = (
         scihub
         or _cfg.get("download_strategy", "fastest") in ("scihub_only", "grey_only", "scihub_first")
@@ -884,6 +921,7 @@ def search_cmd(
     author: str = typer.Option("", "--author", help="Search by author name (resolves to OpenAlex author ID)"),
     author_id: str = typer.Option("", "--author-id", help="Search by OpenAlex author ID directly"),
     out: Annotated[str, typer.Option("--out", help="Write results to a channel-annotated queue file (feed to 'batch --lanes')")] = "",
+    google_scholar: Annotated[bool, typer.Option("--google-scholar", help="Supplement OpenAlex and Crossref with SerpApi Google Scholar results")] = False,
 ) -> None:
     """Search academic papers (OpenAlex/Crossref/S2; NCPSSD for Chinese; Sciverse when configured).
 
@@ -898,7 +936,16 @@ def search_cmd(
     import json as _json
     from .search import search_papers_v2 as search_papers
 
-    if author or author_id:
+    search_report = {}
+    if google_scholar:
+        if not query.strip() or author or author_id:
+            raise typer.BadParameter("Google Scholar supplementation requires a keyword query.")
+        from .scholar_search import search_with_google_scholar
+
+        search_report = search_with_google_scholar(query, limit, year_from, year_to, sort or None)
+        results = search_report["results"]
+        author_match = None
+    elif author or author_id:
         # Author-based search
         results = search_papers(
             limit=limit, year_from=year_from, year_to=year_to, sort=sort,
@@ -923,6 +970,7 @@ def search_cmd(
                 identifier=r.get("doi") or r.get("arxiv_id") or "",
                 channel=predict_channel(r.get("doi") or ""),
                 title=str(r.get("title", "")),
+                oa_url=(r.get("pdf_url") or "") if r.get("is_oa") else "",
             )
             for r in results
             if r.get("doi") or r.get("arxiv_id")
@@ -935,7 +983,7 @@ def search_cmd(
         from .config import load_config
         from .sources.sciverse import is_configured
         _cfg = load_config()
-        if not is_configured(_cfg) and _cfg.get("sciverse_enabled", True):
+        if not google_scholar and not is_configured(_cfg) and _cfg.get("sciverse_enabled", True):
             hint = (
                 "未配置 Sciverse（sciverse_api_key）；语义证据/元数据/引文图谱未启用。"
                 "运行 scansci-pdf sciverse-setup --token <token> --test 启用（可选）。"
@@ -944,7 +992,7 @@ def search_cmd(
         pass
 
     if json_output:
-        payload = {"results": results}
+        payload = {**search_report, "results": results}
         if author_match is not None:
             payload["author_match"] = author_match
         if hint:
@@ -1542,13 +1590,14 @@ def manifest_cmd(
     """Download per a ScanSci Find oa_manifest.
 
     Eligible entries (open_pdf/preprint with a PDF URL) are fetched directly
-    from the manifest URL; needs_institution entries go through the racing
-    engine with the institutional phase enabled. Writes download_results.json
+    from the manifest URL; remaining entries use the configured strategy.
+    Writes download_results.json
     so scansci-find reconcile can write results back into the candidate set.
     """
     import json as _json
     from pathlib import Path as _Path
 
+    from .config import load_config
     from .identifiers import safe_filename
     from .pdf_utils import download_pdf, is_pdf_file
     from .sources import _update_doi_index, download
@@ -1582,7 +1631,8 @@ def manifest_cmd(
                 direct_hits += 1
                 continue
             print(f"  Direct PDF failed for {identifier}, falling back to engine")
-        result = download(identifier, out_dir, scihub_enabled=scihub, use_tor=use_tor, use_vpnsci=use_vpnsci)
+        allow_grey = None if config.get("download_strategy") == "oa_grey" and not scihub else scihub
+        result = download(identifier, out_dir, scihub_enabled=allow_grey, use_tor=use_tor, use_vpnsci=use_vpnsci)
         results.append(result)
 
     succeeded = sum(1 for r in results if r and r.get("success"))

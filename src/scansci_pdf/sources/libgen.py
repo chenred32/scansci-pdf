@@ -66,6 +66,8 @@ def _try_libgen_mirror(
 
         # Fallback to browser on Cloudflare/403
         if resp.status_code in (403, 503):
+            if config.get("download_strategy") == "oa_grey":
+                return None
             from ..browser_engine import solve_url, is_available
             if is_available(config):
                 result = solve_url(url, config)

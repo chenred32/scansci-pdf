@@ -56,7 +56,7 @@ ScanSci PDF 是一个面向 AI Agent 的学术文献获取与发现工具。它�
 
 | 宿主 | 灰色源（Sci-Hub / LibGen） | 说明 |
 |---|---|---|
-| ZCode、Claude Code | 可用 | 灰源正常参与竞速；`fastest`（默认）下自动作为付费墙兜底 |
+| ZCode、Claude Code | 可用 | `oa_grey` 下先查开放全文，再尝试 Sci-Hub 和 LibGen |
 | DeepSeek Harness（DSH） | 可用 | 通过 `dsh-plugin/` bundle 以 stdio 接入同一 MCP server；宿主策略与原 MCP 客户端一致 |
 | Codex、workbuddy | 被平台拦截 | 宿主策略限制该类请求；OA 与机构通道不受影响，付费墙论文仍可走学校订阅 |
 | 其他标准 MCP 客户端 | 取决于客户端 | 工具本身不做宿主判断，只看客户端是否允许该类请求 |
@@ -67,7 +67,7 @@ ScanSci PDF 是一个面向 AI Agent 的学术文献获取与发现工具。它�
 scansci-pdf config-cmd download_strategy legal_only
 ```
 
-在允许灰源的宿主里不需要任何设置。想反过来只走灰源，用 `scihub_only`；只走灰源竞速但不要 OA，用 `grey_only`。
+在允许灰源的宿主里，限定 Sci-Hub 用 `scihub_only`，允许多个灰源竞速用 `grey_only`。
 
 </details>
 
@@ -245,6 +245,12 @@ docker compose up -d
 
 内置检索会把 OpenAlex、Crossref、Semantic Scholar、NCPSSD（中文）的结果合并去重；如果安装了可选的 `scansci-find` CLI，还会接入它的 13 源发现引擎。配置 Sciverse 后，语义证据片段和结构化元数据也会自动并入。
 
+需要用 Google Scholar 补查关键词时，调用 `scansci_pdf_search(query="coal char nitrogen conversion", google_scholar=true)`，或在 CLI 的 `search` 命令加 `--google-scholar`。先查 OpenAlex 和 Crossref，再用本机的 `SERPAPI_API_KEY` 调用 SerpApi。结果按规范化 DOI 合并并保留来源，无法确认 DOI 的 Scholar 记录单独列出。检索返回各来源的结果数和调用状态。
+
+默认使用 `scansci_pdf_download(identifier="<DOI>")`。本地版的 `oa_grey` 策略先查开放全文，再尝试 Sci-Hub 和 LibGen。遇到需要交互的验证时跳过该渠道。自动下载未成功时，单篇返回 `doi` 和 `doi_url`，批量结果的 `manual_downloads` 列出待手动下载的 DOI 链接。复用已有文件时，结果会标记 `cached`。
+
+仅查开放版本时，给默认策略传入 `scihub_enabled=false`。明确需要在开放全文未命中后尝试 CARSI 时，传入 `strategy="oa_first", scihub_enabled=false` 并提前配置机构登录。
+
 ```bash
 # 关键词检索，结果落成下载队列
 scansci-pdf search "carbon cycle" --limit 10 --out q.txt
@@ -367,6 +373,8 @@ scansci-pdf elsevier-check --doi 10.1016/j.example
 3. scansci_pdf_login(kind="carsi", publisher="sciencedirect")
 ```
 
+华中科技大学用户也可以执行 `scansci-pdf login --login-type carsi --publisher sciencedirect`，在打开的华科门户中选择 Science Direct。登录和下载使用同一个 ScanSci-PDF 出版商浏览器配置。工具确认页面上的华科机构标识后，会另外保存出版商域名的会话 Cookie。`legal_only` 模式下，已有会话的 Elsevier DOI 优先尝试这条渠道。`scansci_pdf_channel_status(kind="carsi")` 的 `has_cookies` 表示本机存在可加载的 Cookie，订阅权限以当次 PDF 下载结果为准。
+
 支持 sciencedirect、springer、wiley、ieee、tandfonline、nature 等，以及中文库 CNKI、万方、维普。SAGE 中国站首次使用
 `scansci_pdf_login(kind="carsi", publisher="sage-cn")` 登录；之后下载会复用已保存会话，
 从文章页解析实际 `articleId` 并请求站点自身的 PDF 下载接口，无需反复开启浏览器。
@@ -376,14 +384,16 @@ scansci-pdf elsevier-check --doi 10.1016/j.example
 <details>
 <summary><strong>中文文献（NCPSSD / 知网 / 万方 / 维普）</strong></summary>
 
-中文 DOI（`10.3969/...`、`10.16235/j.cnki...` 等）不走 Crossref，ScanSci PDF 会自动切换到中文通道，按顺序尝试：
+中文关键词检索会按题名、摘要和相邻字词筛选相关结果。焦炭氮主题也识别“焦炭N”“煤焦氮”和“Char-N”等写法。常规检索会查询国家哲学社会科学文献中心（NCPSSD）。
 
-1. **NCPSSD 国家哲学社会科学文献中心** — 人文社科合法免费全文，命中后直接下载，无需登录。
-2. **中文期刊官网直链** — DOI 落到刊社网站（Magtech / `downloadArticleFile.do?attachType=PDF` 等）时，抓取官网免费 PDF。
-3. **万方 / 知网 / 维普** — 校园网出口按 IP 授权；校外则用 CARSI 机构订阅。
+使用 `scansci_pdf_search(query="焦炭氮转化", google_scholar=true, limit=12)` 开启补检。每次中文补检最多发起 3 次 SerpApi 请求，分别用于 Google Scholar、知网/万方/维普的公开题录以及期刊官网的公开网页索引。数据库的收录范围和网页索引可能不同。检索会核对部分公开页面的引文标签和 PDF 首页。
+
+已确认 DOI 的结果在 `results` 中，待核实的中文记录在 `unresolved_chinese` 中。导出的 TSV 下载队列只包含已解析标识符，可携带公开 PDF 链接。批量输入也支持每行一个中文题名的 TXT 文件。题名匹配要求规范化后一致且 DOI 唯一。
+
+默认 `oa_grey` 先查开放来源（含 NCPSSD 和中文期刊官网），再尝试已启用的灰色来源。期刊官网 PDF 会核对首页 DOI 或完整题名，并排除损坏文件。遇到登录或安全验证时跳过该渠道。未取得全文时查看结果或 `download_results.json` 中的 `title`、`doi_url` 和可用的 `journal_url`、`database_url`。如需机构渠道，另行显式选择。
 
 ```text
-# 校园网用户：连上学校网络/VPN 即可，万方、维普通常自动按 IP 授权
+# 默认下载
 scansci_pdf_download(identifier="10.3969/j.issn.1674-4993.2024.02.008")
 
 # 校外 CARSI：先配置机构，再登录对应中文库（首次会打开浏览器选学校）
@@ -511,9 +521,9 @@ scansci-pdf config-cmd institutional_allow_self_signed true
 |---|---|
 | 只要合法来源 | `scansci-pdf config-cmd download_strategy legal_only` + `scansci-pdf config-cmd scihub_enabled false` |
 | 校园网批量下载 | `batch_workers 2`、`request_delay_min 5`、`request_delay_max 12`，降低被封概率 |
-| 机构订阅优先 | 配置 `vpnsci_*` / `carsi_*` 后 `scansci-pdf setup <学校>` 或 `scansci-pdf login`，再用 `download_strategy oa_first` |
+| 开放全文优先，CARSI 补位 | 配置 CARSI 后使用 `download_strategy oa_first` 和 `scihub_enabled false` |
 | 纯语义证据检索 | `scansci-pdf sciverse-setup --token <TOKEN> --test` → `scansci-pdf sciverse-search "研究问题"` |
-| 中文文献 | 保持 `ncpssd_enabled` / `cn_journal_direct` / `cn_databases_enabled` 为 true；校外配 CARSI 或校园网 |
+| 中文文献 | 开放全文启用 `ncpssd_enabled` 和 `cn_journal_direct`。补查中文题录时使用 `--google-scholar` |
 | 只查元数据 / DOI | `scansci-pdf sciverse-meta-search "关键词" --year-from 2020 --sort citation_count:desc` |
 
 </details>
@@ -527,7 +537,7 @@ scansci-pdf config-cmd institutional_allow_self_signed true
 |---|---:|---|
 | `output_dir` | `~/.scansci-pdf/papers` | PDF 保存目录 |
 | `auto_rename` | `true` | 自动按作者/标题重命名 |
-| `download_strategy` | `fastest` | 下载策略（见下表） |
+| `download_strategy` | `oa_grey` | 下载策略（见下表） |
 | `email` | 占位地址 | Unpaywall 等 API 的联系邮箱。**默认是 `scansci-pdf@example.invalid` 这个占位值，务必改成真实邮箱**，否则 OA 定位会失败 |
 | `scihub_enabled` | `true` | 启用 Sci-Hub/LibGen 类来源 |
 | `network_proxy` | 空 | HTTP/SOCKS 代理地址（机构 IP 授权类来源——Elsevier/Springer TDM API——必须走这里；`HTTP_PROXY`/`HTTPS_PROXY` 环境变量被有意忽略，也可用 `SCANSCI_PDF_PROXY` 环境变量） |
@@ -579,10 +589,11 @@ scansci-pdf config-cmd institutional_allow_self_signed true
 
 | 策略 | 描述 |
 |------|------|
-| `fastest`（默认） | 多数据源并行，最快获胜（含灰源） |
-| `oa_first` | 优先开放获取，Sci-Hub 兜底 |
+| `oa_grey`（本地版默认） | 开放全文 → Sci-Hub 和 LibGen → 返回 DOI 手动下载。跳过出版商专用通道和机构登录 |
+| `fastest` | 多数据源并行，最快获胜（含灰源） |
+| `oa_first` | 关闭 `scihub_enabled` 时先查开放全文，再尝试已配置的机构通道 |
 | `scihub_first` | 优先 Sci-Hub，其他源兜底 |
-| `scihub_only` | 只用 Sci-Hub / LibGen |
+| `scihub_only` | 只用 Sci-Hub，仅复用来源明确为 Sci-Hub 的记录。单篇 MCP 实测可传 `use_cache=false` 跳过本地 PDF 和索引读取。失败时查看 `source_failures`，验证页或网络错误无法证明未收录 |
 | `grey_only` | 只用灰源竞速，不碰 OA 与机构通道 |
 | `legal_only` | 只用合法数据源（不含 Sci-Hub / LibGen），适合受宿主策略限制的环境 |
 

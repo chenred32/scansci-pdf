@@ -40,7 +40,7 @@ _ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200f\u2028-\u202f\ufeff]")
 #: is the big ISTIC/China DOI prefix used by Wanfang; CNKI registers many
 #: small prefixes but always puts ``j.cnki`` (journal) or ``b.cnki`` (book)
 #: into the suffix.
-_CN_DOI_PREFIXES = ("10.3969/", "10.12074/")
+_CN_DOI_PREFIXES = ("10.3969/", "10.12074/", "10.12677/", "10.13334/j.0258-8013.pcsee.")
 _CN_DOI_MARKERS = (
     "/j.cnki", "/b.cnki", ".cnki.", "/j.issn.", "/b.issn.",
     "/sp.j.", "/cjstp.", "/j.aas.", "/j.cjstp.", "/j.cs.",
@@ -570,6 +570,15 @@ def resolve_chinese_doi(
     result.status = "ok" if result.landing_url or result.cnki else "partial"
     _cache_resolution(result)
     return result
+
+
+def cached_resolution(doi: str) -> DoiResolution | None:
+    """Reuse public metadata for the manual handoff without a second network lookup."""
+    with _RESOLUTION_LOCK:
+        cached = _RESOLUTION_CACHE.get(normalize_doi_loose(doi))
+        if cached and cached[0] > time.time():
+            return cached[1]
+    return None
 
 
 def _cache_resolution(result: DoiResolution) -> None:

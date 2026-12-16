@@ -44,9 +44,14 @@ def _search_openalex(
     query: str, limit: int = 10,
     year_from: int | None = None, year_to: int | None = None,
     sort: str | None = None,
+    *, diagnostics: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
+    if diagnostics is not None:
+        diagnostics["status"] = "unavailable"
     try:
         session = _plain_session()
+        if key := load_config().get("openalex_api_key"):
+            session.headers["Authorization"] = f"Bearer {key}"
         params: dict[str, Any] = {"search": query, "per_page": limit}
         filters = []
         if year_from or year_to:
@@ -64,11 +69,22 @@ def _search_openalex(
             timeout=_SEARCH_TIMEOUT,
         )
         if resp.status_code != 200:
+            if diagnostics is not None:
+                diagnostics["status"] = f"http_{resp.status_code}"
+                if resp.status_code == 429:
+                    if retry_after := resp.headers.get("Retry-After", ""):
+                        if retry_after.isdecimal():
+                            diagnostics["retry_after_seconds"] = int(retry_after)
+                    if reason := resp.json().get("reason"):
+                        diagnostics["reason"] = reason
             return []
         data = resp.json()
+        rows = _parse_openalex_works(data.get("results", []))
     except Exception:
         return []
-    return _parse_openalex_works(data.get("results", []))
+    if diagnostics is not None:
+        diagnostics["status"] = "ok"
+    return rows
 
 
 def _parse_openalex_works(works: list[dict]) -> list[dict[str, Any]]:
@@ -432,11 +448,23 @@ def search_papers_v2(
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
 
+    if _query_has_cjk(query):
+        return _chinese_results(query, results, limit, sort)
     if sort == "cited_by_count":
         results.sort(key=lambda x: x.get("cited_by_count", 0), reverse=True)
     elif sort == "publication_date":
         results.sort(key=lambda x: x.get("year", 0), reverse=True)
     return results[:limit]
+
+
+def _chinese_results(query: str, rows: list[dict], limit: int, sort: str | None) -> list[dict]:
+    from .cn_literature import add_links, rank_chinese, remember_records
+
+    results = rank_chinese(query, rows, sort)[:limit]
+    for row in results:
+        add_links(row)
+    remember_records(results, load_config())
+    return results
 
 
 def _query_has_cjk(query: str) -> bool:
@@ -541,16 +569,17 @@ def _merge_search_results(
                 existing["url"] = item["url"]
             if not existing.get("abstract") and item.get("abstract"):
                 existing["abstract"] = item["abstract"]
-            if not existing.get("is_oa") and item.get("is_oa"):
+            if item.get("is_oa"):
                 existing["is_oa"] = True
-                existing["oa_url"] = item.get("oa_url", "")
+                if not existing.get("oa_url") and item.get("oa_url"):
+                    existing["oa_url"] = item["oa_url"]
             if item.get("cited_by_count", 0) > existing.get("cited_by_count", 0):
                 existing["cited_by_count"] = item["cited_by_count"]
             for field in (
                 "doc_id", "unique_id", "snippet", "primary_topic",
                 "primary_topic_domain", "journal", "venue_type", "score",
                 "language", "fwci", "influential_citation_count", "year",
-                "ncpssd_id", "arxiv_id",
+                "ncpssd_id", "arxiv_id", "database_url", "journal_url", "pdf_url", "doi_url",
             ):
                 if not existing.get(field) and item.get(field):
                     existing[field] = item[field]
@@ -568,9 +597,9 @@ def _merge_search_results(
             sources = [
                 source for source in str(existing.get("source") or "").split("+") if source
             ]
-            new_source = str(item.get("source") or "")
-            if new_source and new_source not in sources:
-                sources.append(new_source)
+            new_sources = [s for s in str(item.get("source") or "").split("+") if s and s not in sources]
+            if new_sources:
+                sources.extend(new_sources)
                 existing["source"] = "+".join(sources)
 
         if doc_id:
@@ -672,10 +701,12 @@ def search_papers(
     # Deduplicate by DOI, falling back to normalized title for DOI-less rows
     # (Chinese NCPSSD records and Sciverse hits can lack a DOI).
     merged = _merge_search_results(all_results, [])
+    if has_cjk:
+        return _chinese_results(query, merged, limit, sort)
     if sort == "cited_by_count":
         merged.sort(key=lambda x: x.get("cited_by_count", 0), reverse=True)
     elif sort == "publication_date":
-        merged.sort(key=lambda x: x.get("year", 0), reverse=True)
+        merged.sort(key=lambda x: int(x.get("year") or 0), reverse=True)
 
     return merged[:limit]
 
@@ -743,13 +774,16 @@ def _search_semantic_scholar(
 def _search_crossref(
     query: str, limit: int = 10,
     year_from: int | None = None, year_to: int | None = None,
+    *, title_only: bool = False, diagnostics: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
+    if diagnostics is not None:
+        diagnostics["status"] = "unavailable"
     try:
         session = _plain_session()
         params: dict[str, Any] = {
-            "query": query,
+            "query.title" if title_only else "query": query,
             "rows": limit,
-            "select": "DOI,title,author,published-print,is-referenced-by-count,abstract,link,container-title",
+            "select": "DOI,title,author,published,published-print,is-referenced-by-count,abstract,container-title",
         }
         filters = []
         if year_from:
@@ -762,9 +796,11 @@ def _search_crossref(
         resp = session.get(
             "https://api.crossref.org/works",
             params=params,
-            timeout=_SEARCH_TIMEOUT,
+            timeout=12 if title_only else _SEARCH_TIMEOUT,
         )
         if resp.status_code != 200:
+            if diagnostics is not None:
+                diagnostics["status"] = f"http_{resp.status_code}"
             return []
         data = resp.json()
     except Exception:
@@ -779,23 +815,19 @@ def _search_crossref(
         title = titles[0] if titles else ""
         authors = []
         for a in (item.get("author") or [])[:5]:
-            name = " ".join(filter(None, [a.get("given"), a.get("family")]))
+            given = a.get("given") or ""
+            family = a.get("family") or ""
+            if re.fullmatch(r"[\u3400-\u9fff]{2,5}", family + given):
+                name = family + given
+            else:
+                name = " ".join(filter(None, [given, family]))
             if name:
                 authors.append(name)
-        # Year from published-print
-        pub_date = item.get("published-print", {}).get("date-parts", [[]])
+        pub_date = (item.get("published-print") or item.get("published") or {}).get("date-parts", [[]])
         year = pub_date[0][0] if pub_date and pub_date[0] else ""
-        # OA links
-        links = item.get("link", [])
-        oa_url = ""
-        for link in links:
-            if link.get("content-type") == "application/pdf":
-                oa_url = link.get("URL", "")
-                break
         # Abstract (may contain HTML tags)
         abstract = (item.get("abstract") or "")[:500]
         if abstract:
-            import re
             abstract = re.sub(r"<[^>]+>", "", abstract)
         results.append({
             "title": title,
@@ -805,9 +837,14 @@ def _search_crossref(
             "year": year,
             "cited_by_count": item.get("is-referenced-by-count", 0),
             "abstract": abstract,
-            "is_oa": bool(oa_url),
-            "oa_url": oa_url,
+            # Crossref may expose subscription or text-mining links in its
+            # metadata. Those links do not establish open access.
+            "is_oa": None,
+            "oa_url": "",
+            "source": "crossref",
         })
+    if diagnostics is not None:
+        diagnostics["status"] = "ok"
     return results
 
 

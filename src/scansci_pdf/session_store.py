@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -36,7 +38,9 @@ class CookieStore:
         cookies = [self._normalize_cookie(c) for c in raw if isinstance(c, dict)]
         return [c for c in cookies if self._is_valid(c, now)]
 
-    def save(self, cookies: list[dict[str, Any]], *, now: float | None = None) -> list[dict[str, Any]]:
+    def save(
+        self, cookies: list[dict[str, Any]], *, now: float | None = None, preserve_if_empty: bool = False,
+    ) -> list[dict[str, Any]]:
         """Save valid cookies to disk and return the persisted list."""
         now = time.time() if now is None else now
         valid = [
@@ -47,8 +51,20 @@ class CookieStore:
             if self._is_valid(normalized, now)
         ]
 
+        if preserve_if_empty and not valid:
+            return valid
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(valid, indent=2, ensure_ascii=False), encoding="utf-8")
+        temporary_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=self.path.parent, delete=False,
+            ) as handle:
+                temporary_path = Path(handle.name)
+                json.dump(valid, handle, indent=2, ensure_ascii=False)
+            os.replace(temporary_path, self.path)
+        finally:
+            if temporary_path is not None:
+                temporary_path.unlink(missing_ok=True)
         return valid
 
     def load_into(self, session: Any, *, now: float | None = None) -> bool:
@@ -75,7 +91,8 @@ class CookieStore:
     @staticmethod
     def _normalize_cookie(cookie: dict[str, Any]) -> dict[str, Any]:
         normalized = dict(cookie)
-        if normalized.get("expires", 0) < 0:
+        expires = normalized.get("expires")
+        if expires is None or isinstance(expires, (int, float)) and expires < 0:
             normalized["expires"] = 0
         return normalized
 
@@ -85,6 +102,4 @@ class CookieStore:
             return False
 
         expires = cookie.get("expires", 0)
-        if not expires or expires == 0:
-            return True
-        return expires > now
+        return isinstance(expires, (int, float)) and (expires == 0 or expires > now)

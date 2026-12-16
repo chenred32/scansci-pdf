@@ -42,14 +42,15 @@ const generated = [
         '| `scansci_pdf_batch_download` | 批量下载 | `identifiers`（必需）、`batch_id`（断点续传）、`resume`（默认 true） |',
       ],
       [
-        '| `fastest`（默认） | 全部源并行竞速（含灰色源，若 `scihub_enabled=true`） |\n' +
+        '| `oa_grey`（本地版默认） | 先查开放全文，再用 Sci-Hub 和 LibGen。未命中时直接给用户 `doi_url` 或批量 `manual_downloads`，跳过登录和出版商配置 |\n' +
+        '| `fastest` | 全部源并行竞速（含灰色源，若 `scihub_enabled=true`） |\n' +
         '| `oa_first` | OA 源优先，失败后回退灰色源 |\n' +
         '| `scihub_first` | 灰色源优先，失败后回退合法源 |\n' +
-        '| `scihub_only` | 仅 Sci-Hub |\n' +
+        '| `scihub_only` | 仅 Sci-Hub。单篇 MCP 在线实测传 `use_cache=false`，单列缓存命中。失败时查看 `source_failures`，验证页或超时无法证明未收录 |\n' +
         '| `legal_only` | 仅合法源（Unpaywall/出版商/OpenAIRE 等），不碰 Sci-Hub/LibGen |',
-        '| `fastest`（默认） | 全部合法源并行竞速（本版本固定 legal-only） |\n' +
+        '| `fastest` | 全部合法源并行竞速（本版本固定 legal-only） |\n' +
         '| `oa_first` | OA 源优先 |\n' +
-        '| `legal_only` | 仅合法源（Unpaywall/出版商/OpenAIRE 等） |',
+        '| `legal_only`（默认） | 仅合法源（Unpaywall/出版商/OpenAIRE 等） |',
       ],
       [
         '**来源授权不可被调度扩张**：用户显式设置 `scihub_enabled=false` 或 `legal_only` 时，任何批量/车道调度都不会重新启用灰色源；只有显式 `--scihub`/`scihub_enabled=true` 或全局策略允许时才启用。',

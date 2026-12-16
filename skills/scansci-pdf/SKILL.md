@@ -28,8 +28,13 @@ tool routing or configuration guidance.
 - Configure Sciverse (optional semantic evidence/metadata): `scansci_pdf_sciverse_setup`
   with `token` and `test=true`; without it, search still works and returns a `config_hint`.
 - Resolve open-access locations: `scansci_pdf_prepare_queue(action="resolve_oa")`.
+- For Chinese keywords, `google_scholar=true` includes public journal and database
+  records (up to three SerpApi calls). Keep `unresolved_chinese` separate from
+  verified DOIs. Include any available journal and database links with manual results.
 - Download one paper: `scansci_pdf_download` with an explicit strategy when the
-  user has a source preference.
+  user has a source preference. For a live Sci-Hub test use `strategy="scihub_only"`
+  and `use_cache=false`. Distinguish cached hits from fresh files and report
+  `source_failures` when available. A challenge or timeout leaves coverage unknown.
 - Process a list: `scansci_pdf_parse_list` or `scansci_pdf_batch_download`.
 - Export citations: `scansci_pdf_citation`; push to Zotero via `scansci_pdf_zotero_push`.
 - Diagnose setup or access: `scansci_pdf_diagnostics` (check=health|network|sources|setup).
@@ -38,8 +43,9 @@ tool routing or configuration guidance.
 
 - Preserve the user's requested source strategy and report the actual source in
   every download result.
-- Prefer open-access, publisher API, and institution-authorized routes when no
-  source preference is given.
+- Follow the configured strategy. The local default `oa_grey` tries open access,
+  then Sci-Hub and LibGen when enabled. Return `doi_url` or `manual_downloads`
+  for misses. Start institutional login only when the user requests it.
 - Institutional access turns on two things users routinely get wrong, so state
   them rather than let the attempt fail: the login has to happen in the browser
   the tool opens (`scansci_pdf_login`) because cookies are captured from that

@@ -41,6 +41,12 @@ def resolve_title_to_doi(title: str, config: dict[str, Any]) -> str | None:
     )
     from .search import _reconstruct_abstract
 
+    from .chinese import has_cjk
+    if has_cjk(title):
+        from .scholar_search import resolve_chinese_title
+
+        match = resolve_chinese_title({"title": title})
+        return match["doi"] if match else None
     if not title or len(title) < 10:
         return None
 
