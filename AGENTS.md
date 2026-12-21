@@ -1,56 +1,42 @@
-# AGENTS.md
+# Repository Guidelines
 
-ScanSci PDF is an MCP server plus agent skills for academic literature search,
-citation export, and authorized paper retrieval. This file is the entry point for
-coding agents working in this repository; host-specific adapters live in the
-directories listed below.
+## Project Structure
 
-## What runs
+ScanSci PDF is a Python 3.11+ CLI and MCP server for literature search, citation export, and paper retrieval.
 
-- Python package `scansci-pdf` (`src/scansci_pdf`), Python 3.11+.
-- CLI entry point: `scansci-pdf` (`scansci-pdf run` starts the stdio MCP server;
-  `scansci-pdf run --mode streamable_http` serves HTTP).
-- 18 MCP tools named `scansci_pdf_*`; see `.mcp.json` for the standard client
-  configuration.
+- In `src/scansci_pdf/`, `main.py` defines commands and `server.py` exposes MCP tools. Share logic through `search.py`, `resolver.py`, and `pipeline.py`.
+- Within that package, `sources/` holds retrieval providers, `data/` holds JSON catalogs, and `_core/` holds optional Cython extensions.
+- At the root, use `tests/` for regression tests, `benchmarks/` for evaluations, and `assets/brand/` for artwork.
 
-## Install for development
+## Development and Build Commands
 
-```bash
-python -m pip install -e .
-# Optional: institutional browsers / WebVPN crypto
-python -m pip install -e ".[patchright,vpnsci]"
-scansci-pdf check
-```
+Run commands from the repository root in a virtual environment.
 
-## Host adapters
+| Command | Purpose |
+| --- | --- |
+| `python -m pip install -e ".[dev]"` | Install the editable package and pytest. |
+| `scansci-pdf check` | Inspect dependency and service configuration. |
+| `scansci-pdf run` | Start MCP over stdio. Add `--mode streamable_http` for HTTP. |
+| `python -m pytest tests/test_mcp_surface.py -q` | Check tool names, descriptions, and dispatch. |
+| `python -m pytest tests/ -v --tb=short` | Run the CI test suite. |
+| `python -m build` | Build source and wheel distributions in `dist/`. Requires the `build` package. |
 
-| Host | Files |
-|---|---|
-| Standard MCP clients | `.mcp.json` (`scansci-pdf run`, stdio) |
-| Claude Code | `.claude/skills/` + the standard MCP configuration |
-| Codex App | `.codex-plugin/plugin.json`, `.mcp.json`, `skills/` |
-| ZCode | `zcode-plugin/` (marketplace package, skills, `/scansci` commands) |
-| DeepSeek Harness | `dsh-plugin/` (npm: `scansci-pdf`; bundle: MCP client row + runtime skill registration) |
+## Coding Style
 
-## Skills
+Use four spaces, type annotations, `snake_case` functions and modules, `PascalCase` classes, and `UPPER_CASE` constants. Prefix MCP tools with `scansci_pdf_`. Match surrounding formatting and run `git diff --check`. Reserve stdout for MCP messages in stdio mode.
 
-- `skill/SKILL.md` — canonical, full workflow reference for `scansci-pdf`.
-- `skills/scansci-pdf/SKILL.md` — short host-neutral wrapper.
-- `skills/scansci-sort/SKILL.md` — list triage and route planning.
-- `skills/dsh-npm/SKILL.md` — DSH bundle adaptation and npm publishing playbook.
-- `zcode-plugin/skills/` — expanded ZCode editions.
+## Testing
 
-Keep the MCP tool names and the source-authorization rules in these skills in
-sync with the implementation.
+Name tests `tests/test_<feature>.py` and functions `test_<behavior>`. Use pytest fixtures, mocked network responses, and `tmp_path`. Set `SCANSCI_PDF_DATA_DIR` before importing the package to isolate configuration and caches.
 
-## Guardrails
+CI tests Python 3.11–3.13 on Linux, Windows, and macOS using `.[dev,vpnsci,fast,camoufox,patchright]`. Add regression tests for changed behavior. For live downloads, verify PDF identity, completeness, filename, source, and cache status.
 
-- Preserve the user's requested download strategy and report the actual source
-  of every download.
-- Never re-enable gray sources when the user chose `legal_only` or
-  `scihub_enabled=false`; scheduling must not expand authorization.
-- Institutional login happens only in the browser opened by
-  `scansci_pdf_login`; cookies come from that context, and the egress IP is what
-  the publisher sees.
-- Treat API keys, cookies, proxy credentials, and institution details as secrets.
-- Read `docs/PLAYBOOK.md` before changing anti-bot, mirror, or sniffing code.
+## Commits and Pull Requests
+
+Use short imperative subjects with a type and optional scope, such as `fix(resolver): preserve unresolved titles`. Describe the behavior change, link related issues, and report test results. Include sample CLI output or MCP responses for interface changes.
+
+Keep tool names and access rules aligned across `.mcp.json`, `skill/SKILL.md`, `skills/`, and affected adapters (`.claude/`, `.codex-plugin/`, `zcode-plugin/`, `dsh-plugin/`). Check generated Qoder files with `node qoder-plugin/scripts/sync-skills.mjs --check`.
+
+## Retrieval and Security
+
+Honor `legal_only` and `scihub_enabled=false` across retries and batches. Report the actual download source. Use the browser opened by `scansci_pdf_login` for institutional authentication. Keep keys, cookies, proxy credentials, and institution details private. Read `docs/PLAYBOOK.md` before changing anti-bot, mirror, or sniffing code.
