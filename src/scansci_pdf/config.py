@@ -15,6 +15,7 @@ DEFAULT_SCIHUB_DOMAINS = [
     # Direct PDF mirrors (no CAPTCHA, PDF via sci.bban.top iframe) — verified 2026-07
     # vg/al 现为 Turnstile 门/首页壳（2026-08-31 实测），保留用于人工点一次模式
     "https://sci-hub.vg",
+    "http://www.sci-hub.ren",
     "https://sci-hub.al",
     "https://sci-hub.mk",
     # 2026-08-31 深夜直连实测新增：bz/mksa 稳定出文章页（iframe PDF，无验证墙）
@@ -25,8 +26,6 @@ DEFAULT_SCIHUB_DOMAINS = [
     "https://sci-hub.ee",
     # Cloudflare-protected (requires browser JS challenge bypass)
     "https://sci-hub.st",
-    # Reported intermittent (2026-06); kept but deprioritized
-    "https://sci-hub.mksa.top",
     # Legacy (currently down, kept for future recovery)
     "https://sci-hub.se",
     "https://sci-hub.is",

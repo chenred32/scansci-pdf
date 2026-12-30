@@ -21,7 +21,7 @@
 
 本仓库基于 [Rimagination/scansci-pdf](https://github.com/Rimagination/scansci-pdf) 维护。请从[本仓库的发布页](https://github.com/chenred32/scansci-pdf/releases)下载源码。PyPI 上的同名包由上游维护。
 
-- 新配置默认使用 `oa_grey`，依次尝试开放全文和已启用的 Sci-Hub、LibGen。自动获取失败时返回 DOI 链接。已有配置保留原下载策略。
+- 新配置默认使用 `oa_grey`，先查开放全文，未命中时尝试已启用的 Sci-Hub、LibGen 和 SciBban 直链。Sci-Hub 和 LibGen 在剩余时间内依次补入候选镜像，每篇分别最多同时尝试 3 个和 2 个。命中有效 PDF 后停止补入，失败时返回 DOI 链接及渠道诊断。已有配置保留原下载策略和自定义镜像列表。
 - MCP 单篇下载支持 `use_cache=false`，可跳过本地 PDF 和索引读取。指定 `strategy="scihub_only"` 时仅复用来源为 Sci-Hub 的文件。检查 `cached` 和 `source_failures` 可区分历史命中、验证页和网络故障。
 - 支持中文期刊官网全文核验、TSV 队列导入、可选的 Google Scholar 补检和已授权的 CARSI 会话复用。详见[技术参考](docs/REFERENCE.md)。
 

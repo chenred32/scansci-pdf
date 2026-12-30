@@ -86,7 +86,7 @@ _OPEN_ACCESS_SOURCE_LABELS = frozenset({
     "DOAJ", "EuropePMC", "CORE", "PMC", "NCPSSD", "CNJournal",
 })
 _OA_CARSI_CACHE_SOURCES = _OPEN_ACCESS_SOURCE_LABELS | {"arXiv", "CARSI-Browser", "CARSI"}
-_GREY_DOWNLOAD_SOURCES = {"Sci-Hub", "LibGen"}
+_GREY_DOWNLOAD_SOURCES = {"Sci-Hub", "LibGen", "SciBban"}
 
 
 def _manual_download(identifier: str, config: dict[str, Any]) -> dict[str, Any]:
@@ -242,6 +242,9 @@ def _try_source(
 
     # Limit concurrency for browser-based sources
     is_browser = label in _BROWSER_SOURCE_LABELS
+    if label == "Sci-Hub" and config.get("download_strategy") == "oa_grey":
+        # HTTP-only here. The shared mirror pool already bounds concurrency.
+        is_browser = False
     sem = _get_browser_semaphore(config) if is_browser else None
     if sem:
         sem.acquire()
@@ -452,7 +455,7 @@ def _build_free_sources(doi: str, config: dict[str, Any]) -> list[tuple[Any, str
     if strategy == "oa_grey":
         sources = sort_sources([item for item in legal_sources if item[1] in _OPEN_ACCESS_SOURCE_LABELS])
         if grey_enabled:
-            sources.extend([(try_scihub, "Sci-Hub"), (try_libgen, "LibGen")])
+            sources.extend([(try_scihub, "Sci-Hub"), (try_libgen, "LibGen"), (try_scibban, "SciBban")])
         return sources
     grey_sources: list[tuple[Any, str]] = []
     if grey_enabled:
@@ -968,9 +971,10 @@ def _record_source_failure(failures: list[dict[str, str]], label: str,
     if not result or result.get("success"):
         return
     try:
+        limit = 1000 if label in _GREY_DOWNLOAD_SOURCES else 200
         failures.append({
             "source": label,
-            "reason": str(result.get("reason") or result.get("error") or "")[:200],
+            "reason": str(result.get("reason") or result.get("error") or "")[:limit],
             "error_type": str(result.get("error_type", "")),
             "action": str(result.get("action", "")),
         })
@@ -1210,10 +1214,17 @@ def _download_impl(
             failures=race_failures, isolate_outputs=require_source,
         )
     if not result and grey_sources:
-        result = _run_tiers_parallel(
-            [(grey_sources, "Grey", 15)], doi, target_dir, output_path, config, use_tor, 15,
-            failures=race_failures, isolate_outputs=True,
-        )
+        # The outer race allows 15s + 5s + 15s grace. Reserve time for
+        # reporting failures and stop launching mirrors after another lane wins.
+        stop = threading.Event()
+        grey_config = {**config, "_mirror_deadline": time.monotonic() + 33, "_mirror_stop": stop}
+        try:
+            result = _run_tiers_parallel(
+                [(grey_sources, "Grey", 15)], doi, target_dir, output_path, grey_config, use_tor, 15,
+                failures=race_failures, isolate_outputs=True,
+            )
+        finally:
+            stop.set()
     if (manual_fallback or scihub_only) and not result:
         handoff = _manual_download(identifier, config)
         if race_failures:

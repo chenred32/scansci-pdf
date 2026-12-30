@@ -5,11 +5,15 @@ from __future__ import annotations
 import re
 import time
 import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-from ..network import fetch, polite_delay
-from ..pdf_utils import download_pdf
+from ..network import polite_delay
+from ..pdf_utils import download_pdf, fail
+from .mirrors import race_mirrors
+
+_HTTP_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="libgen-http")
 
 LIBGEN_MIRRORS = [
     "https://libgen.li",
@@ -21,7 +25,18 @@ LIBGEN_MIRRORS = [
 
 
 def try_libgen(doi: str, output_path: Path, config: dict[str, Any], use_tor: bool = False) -> dict[str, Any] | None:
+    if not config.get("scihub_enabled", True) or config.get("download_strategy") == "legal_only":
+        return None
     q = urllib.parse.quote(doi, safe="")
+    if config.get("download_strategy") == "oa_grey":
+        def attempt(mirror: str, path: Path, notes: list[str]) -> dict[str, Any] | None:
+            return _try_libgen_mirror(doi, q, mirror, path, config, use_tor, notes)
+
+        result, reason = race_mirrors(
+            LIBGEN_MIRRORS, output_path, config, _HTTP_POOL, 2,
+            config.get("_mirror_deadline", time.monotonic() + 33), attempt,
+        )
+        return result or fail(doi, "LibGen: " + reason, error_type="libgen_failed")
     for mirror in LIBGEN_MIRRORS:
         result = _try_libgen_mirror(doi, q, mirror, output_path, config, use_tor=use_tor)
         if result:
@@ -30,7 +45,8 @@ def try_libgen(doi: str, output_path: Path, config: dict[str, Any], use_tor: boo
 
 
 def _try_libgen_mirror(
-    doi: str, q: str, mirror: str, output_path: Path, config: dict[str, Any], use_tor: bool = False
+    doi: str, q: str, mirror: str, output_path: Path, config: dict[str, Any], use_tor: bool = False,
+    notes: list[str] | None = None,
 ) -> dict[str, Any] | None:
     url = f"{mirror}/ads.php?doi={q}"
     # Slow-CDN lane: floor the timeouts (users run 3/7s for source racing —
@@ -46,6 +62,7 @@ def _try_libgen_mirror(
     # silently misses. Warm a session on the homepage first and hit ads.php
     # with its cookies + Referer; the page then renders normally
     # (field-verified 2026-09: li via proxy, bz also direct).
+    session = None
     try:
         import requests
 
@@ -58,11 +75,17 @@ def _try_libgen_mirror(
         if proxy:
             session.proxies = {"http": proxy, "https": proxy}
         try:
-            session.get(f"{mirror}/", timeout=(10, 15))
+            session.get(f"{mirror}/", timeout=(3, 4) if notes is not None else (10, 15))
         except Exception:
             pass  # warm-up is best effort — ads.php sometimes works bare
+        if config.get("_mirror_stop") and config["_mirror_stop"].is_set():
+            return None
         resp = session.get(url, headers={"Referer": f"{mirror}/"},
-                           timeout=(10, 25))
+                           timeout=(4, 6) if notes is not None else (10, 25))
+
+        if notes is not None and resp.status_code >= 400:
+            notes.append(f"http_{resp.status_code}")
+            return None
 
         # Fallback to browser on Cloudflare/403
         if resp.status_code in (403, 503):
@@ -91,13 +114,16 @@ def _try_libgen_mirror(
             dl_path = match.group(1)
             dl_url = urllib.parse.urljoin(url, dl_path)
             result = None
-            for attempt in range(4):
+            # During the timed multi-mirror race give other hosts a chance
+            # before spending the whole budget on retries at one CDN.
+            for attempt in range(1 if notes is not None else 4):
                 polite_delay(config)
                 result = download_pdf(dl_url, output_path, config, "LibGen",
                                       require_pdf_like_url=False, use_tor=use_tor)
                 if result:
                     break
-                time.sleep(2 + 2 * attempt)
+                if notes is None:
+                    time.sleep(2 + 2 * attempt)
             if result:
                 result["doi"] = doi
                 result["identifier"] = doi
@@ -112,6 +138,12 @@ def _try_libgen_mirror(
                     result["doi"] = doi
                     result["identifier"] = doi
                     return result
-    except Exception:
-        pass
+        if notes is not None:
+            notes.append("no_pdf" if html else "empty_response")
+    except Exception as exc:
+        if notes is not None:
+            notes.append(f"network({type(exc).__name__})")
+    finally:
+        if hasattr(session, "close"):
+            session.close()
     return None

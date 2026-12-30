@@ -25,7 +25,8 @@ def automatic(monkeypatch, tmp_path):
     return session
 
 
-@pytest.mark.parametrize("winner,grey", [("OpenAlexOA", True), ("Sci-Hub", True), (None, True), (None, False)])
+@pytest.mark.parametrize("winner,grey", [("OpenAlexOA", True), ("Sci-Hub", True), ("SciBban", True),
+                                         ("LibGen", True), (None, True), (None, False)])
 def test_default_order_and_manual_result(automatic, monkeypatch, tmp_path, winner, grey):
     attempts = []
 
@@ -43,7 +44,7 @@ def test_default_order_and_manual_result(automatic, monkeypatch, tmp_path, winne
                                                    scihub_enabled=grey, use_vpnsci=True))
     assert automatic.head.call_args.kwargs["allow_redirects"] is False
     assert "OpenAlexOA" in attempts[0] and set(attempts[0]) <= sources._OPEN_ACCESS_SOURCE_LABELS
-    assert attempts[1:] == ([["Sci-Hub", "LibGen"]] if grey and winner != "OpenAlexOA" else [])
+    assert attempts[1:] == ([["Sci-Hub", "LibGen", "SciBban"]] if grey and winner != "OpenAlexOA" else [])
     if winner:
         assert result["success"] and result["source"] == winner
     else:

@@ -165,7 +165,13 @@ def iter_urls(obj: Any) -> Any:
 
 
 def extract_pdf_url_from_html(html: str, base_url: str) -> str | None:
+    return next(iter(extract_pdf_urls_from_html(html, base_url)), None)
+
+
+def extract_pdf_urls_from_html(html: str, base_url: str, *, embedded_first: bool = False) -> list[str]:
+    """Retain alternate links when a mirror's citation URL is stale."""
     urls: list[str] = []
+    embedded: list[str] = []
     for match in re.finditer(
         r"""<meta[^>]+name=["']citation_pdf_url["'][^>]+content=["']([^"']+)["']""", html, re.I
     ):
@@ -176,18 +182,16 @@ def extract_pdf_url_from_html(html: str, base_url: str) -> str | None:
         urls.append(urllib.parse.urljoin(base_url, match.group(1)))
     if BeautifulSoup is not None:
         soup = BeautifulSoup(html, "html.parser")
-        for tag in soup.find_all(["iframe", "embed", "a"]):
-            candidate = tag.get("src") or tag.get("href")
+        for tag in soup.find_all(["iframe", "embed", "a", "object"]):
+            candidate = tag.get("src") or tag.get("href") or tag.get("data")
             if candidate:
-                urls.append(urllib.parse.urljoin(base_url, candidate))
+                target = embedded if embedded_first and tag.name != "a" else urls
+                target.append(urllib.parse.urljoin(base_url, candidate))
     else:
-        for match in re.finditer(r"""(?:src|href)=["']([^"']+)["']""", html, re.I):
+        for match in re.finditer(r"""(?:src|href|data)=["']([^"']+)["']""", html, re.I):
             urls.append(urllib.parse.urljoin(base_url, match.group(1)))
 
-    for url in dedupe(urls):
-        if is_plausible_pdf_url(url):
-            return url
-    return None
+    return [url for url in dedupe(embedded + urls) if is_plausible_pdf_url(url)]
 
 
 def download_pdf(

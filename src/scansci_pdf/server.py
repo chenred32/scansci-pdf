@@ -50,7 +50,7 @@ def scansci_pdf_download(
     markdown: bool = False,
     use_cache: bool = True,
 ) -> str:
-    """DOI/arXiv. oa_grey: OA then Sci-Hub/LibGen, else doi_url. Live Sci-Hub test: strategy=scihub_only, use_cache=false. Report cached hits separately. CARSI: oa_first, scihub_enabled=false."""
+    """DOI/arXiv. oa_grey: OA then Sci-Hub/LibGen/SciBban, else doi_url. Live Sci-Hub test: strategy=scihub_only, use_cache=false. Report cached hits separately. CARSI: oa_first, scihub_enabled=false."""
     result = download(identifier, output_dir, scihub_enabled=scihub_enabled, use_tor=use_tor,
                       use_vpnsci=use_vpnsci, bibtex=bibtex, strategy=strategy, use_cache=use_cache)
 
