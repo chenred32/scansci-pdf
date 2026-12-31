@@ -2,7 +2,7 @@
   <img src="../assets/brand/scansci-pdf-icon.png" alt="ScanSci PDF" width="96" />
   <h1>ScanSci PDF</h1>
 
-  <a href="https://pypi.org/project/scansci-pdf/"><img alt="PyPI" src="https://img.shields.io/pypi/v/scansci-pdf?style=flat-square" /></a>
+  <a href="https://github.com/chenred32/scansci-pdf"><img alt="chenred32/scansci-pdf" src="https://img.shields.io/badge/GitHub-chenred32%2Fscansci--pdf-24292f?style=flat-square" /></a>
   <a href="../LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-0F766E?style=flat-square" /></a>
   <a href="https://modelcontextprotocol.io"><img alt="MCP" src="https://img.shields.io/badge/MCP-20%20tools-111827?style=flat-square" /></a>
 
@@ -32,7 +32,7 @@ ScanSci PDF 是一个面向 AI Agent 的学术文献获取与发现工具。它�
 
 ### 你需要准备
 
-- **Python 3.11+**（`pip install scansci-pdf` 或从源码安装）。
+- **Python 3.11+**，按[快速开始](#快速开始)从本仓库安装。
 - 一个 **DOI / arXiv ID / 文章 URL / 文献清单**（xlsx、csv、bib、APA、txt 均可）。
 - 付费墙论文需要你的**学校账号或机构网络**（WebVPN / CARSI / EZProxy / 出版商 SSO）。
 - 可选：Elsevier、Springer、Sciverse 的 API Key（更快/更强，不配也能用）。
@@ -102,46 +102,32 @@ scansci-pdf config-cmd browser_headless false
 
 ## 快速开始
 
-安装和更新是同一句话——对 Codex、ZCode、Claude Code 都这么说：
-
-```text
-帮我安装或更新这个插件：https://github.com/Rimagination/scansci-pdf
-```
-
-Agent 会克隆（或原地更新）仓库、装好依赖并注册插件，然后你就能直接让它下论文了——例子见下一节[使用案例](#使用案例)。装好后建议先跑一次：
+本版本由 [chenred32](https://github.com/chenred32/scansci-pdf) 维护。请使用新的 Python 3.11+ 虚拟环境，从本仓库的 `main` 分支安装。
 
 ```bash
+python -m pip install "https://github.com/chenred32/scansci-pdf/archive/refs/heads/main.zip"
 scansci-pdf check
 ```
 
-它会检查依赖、浏览器、Tor 和 API Key 配置，并提示还能补什么。
+如需 Agent 协助，请使用[主 README 中的安装请求](../README.md#接入-agent-或-mcp)。
+
+`scansci-pdf check` 会检查依赖、浏览器、Tor 和 API Key 配置，并提示还能补什么。
 
 ### DeepSeek Harness（DSH）
 
-DSH 可以直接从插件管理界面安装，不需要手动配 MCP：
-
-1. 侧边栏 **Plugins** → **Add plugin**
-2. 输入 npm 包名 **`scansci-pdf`**（与 PyPI 包同名）
-3. 安装源保持默认，或按网络情况选 **中国大陆镜像源**
-4. 点击 **Install**，确认插件列表中 bundle 为 **On**
-
-安装后会自动注册 stdio MCP server 和 `scansci-pdf` / `scansci-sort` 两个 skill，通常无需重启。开发本地版本时，也可以把本仓库 `dsh-plugin/` 的**绝对路径**填进 Add plugin，或直接对 agent 说“安装这个 DSH bundle：`<仓库路径>/dsh-plugin`”。详见 [`dsh-plugin/README.md`](../dsh-plugin/README.md)。
+按 [DSH 安装说明](../dsh-plugin/README.md) 克隆本仓库，安装本地 Python 包，然后在 **Plugins → Add plugin** 中选择仓库内 `dsh-plugin/` 的绝对路径。
 
 <details>
-<summary><strong>手动安装 / pip / MCP 配置</strong>（不走对话流程时）</summary>
-
-```bash
-pip install scansci-pdf
-```
+<summary><strong>可选依赖和 MCP 配置</strong></summary>
 
 > **基础安装只含 HTTP 通道。** 浏览器后端与 WebVPN 的加密依赖都是**可选 extra**，不装的话 OA 与出版商 API 车道照常工作，但**机构登录（WebVPN / CARSI / EZProxy）和隐身浏览器通道会失败**。按你的场景补装：
 
 | 想做什么 | 装什么 |
 |---|---|
-| WebVPN / 校园连接器 | `pip install "scansci-pdf[vpnsci]"`（提供 `pycryptodome`，WebVPN 的 URL 加密必需） |
-| 浏览器登录、CARSI、绕过 Cloudflare | `pip install "scansci-pdf[patchright]"`（默认；驱动本机 Chrome） |
-| 一组装齐（推荐） | `pip install "scansci-pdf[patchright,vpnsci]"` |
-| 换用 Camoufox 内核 | `pip install "scansci-pdf[camoufox]"` |
+| WebVPN / 校园连接器 | `python -m pip install "scansci-pdf[vpnsci] @ https://github.com/chenred32/scansci-pdf/archive/refs/heads/main.zip"`（提供 `pycryptodome`，WebVPN 的 URL 加密必需） |
+| 浏览器登录、CARSI、绕过 Cloudflare | `python -m pip install "scansci-pdf[patchright] @ https://github.com/chenred32/scansci-pdf/archive/refs/heads/main.zip"`（默认；驱动本机 Chrome） |
+| 一组装齐（推荐） | `python -m pip install "scansci-pdf[patchright,vpnsci] @ https://github.com/chenred32/scansci-pdf/archive/refs/heads/main.zip"` |
+| 换用 Camoufox 内核 | `python -m pip install "scansci-pdf[camoufox] @ https://github.com/chenred32/scansci-pdf/archive/refs/heads/main.zip"` |
 | ego-lite 桌面浏览器 | 沿用 `patchright`/`camoufox` 的 Playwright 客户端，无需额外 ego-lite 包；启动 ego lite 并开启 remote debugging port，再设 `browser_backend=ego-lite` |
 
 标准 MCP 配置（Claude Desktop / Cursor / Windsurf / Cline / Cherry Studio…）：
@@ -157,17 +143,18 @@ pip install scansci-pdf
 }
 ```
 
-Codex App / Codex CLI（Windows 一键：克隆 + 装环境 + 注册插件）：
+需要插件目录时，下载并解压 [main 分支源码](https://github.com/chenred32/scansci-pdf/archive/refs/heads/main.zip)，或用 Git 克隆到新目录。
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -Command '$p=Join-Path $HOME "plugins\scansci-pdf"; if(Test-Path $p){ git -C $p pull --ff-only } else { git clone --branch main --single-branch https://github.com/Rimagination/scansci-pdf.git $p }; & (Join-Path $p "scripts\install-scansci-pdf.ps1")'
+```bash
+git clone --branch main https://github.com/chenred32/scansci-pdf.git
+cd scansci-pdf
 ```
 
-ZCode：插件市场搜 `scansci-pdf` 一键安装，MCP、skills、快捷命令一次带齐。
+在 ZCode 中按[本地插件安装步骤](../zcode-plugin/README.md#安装)选择 `zcode-plugin/` 目录。
 
-**插件入口**：Qoder = [`qoder-plugin/`](../qoder-plugin/)（bundle：`.qoder-plugin/plugin.json` + skills + `/scansci` 快捷命令 + `.mcp.json`，技能由 `scripts/sync-skills.mjs` 从本仓库生成）；Codex = `.codex-plugin/plugin.json` + `.mcp.json`（自动注册 MCP server）+ `skills/`；ZCode = [`zcode-plugin/`](../zcode-plugin/)（marketplace 包：skills + `/scansci` 快捷命令）；Claude Code = `.claude/skills/` + 上面的标准 MCP 配置；DeepSeek Harness = npm 包 `scansci-pdf` 或 [`dsh-plugin/`](../dsh-plugin/)（bundle：MCP client + skills + locale/icon）。
+**插件入口**：Qoder = [`qoder-plugin/`](../qoder-plugin/)（bundle：`.qoder-plugin/plugin.json` + skills + `/scansci` 快捷命令 + `.mcp.json`，技能由 `scripts/sync-skills.mjs` 从本仓库生成）；Codex = `.codex-plugin/plugin.json` + `.mcp.json`（自动注册 MCP server）+ `skills/`；ZCode = [`zcode-plugin/`](../zcode-plugin/)（marketplace 包：skills + `/scansci` 快捷命令）；Claude Code = `.claude/skills/` + 上面的标准 MCP 配置；DeepSeek Harness = [`dsh-plugin/`](../dsh-plugin/)（bundle：MCP client + skills + locale/icon）。
 
-手动安装（Codex）：仓库放到 `%USERPROFILE%\plugins\scansci-pdf` → `python -m pip install -e .` → 插件管理页刷新个人 marketplace；Codex CLI 可用时执行 `codex plugin add scansci-pdf@local-plugins`。
+使用 Codex 时，可直接按上面的 MCP 配置接入。若需要完整插件，请使用 [chenred32/scansci-pdf](https://github.com/chenred32/scansci-pdf) 的本地源码目录，在包含 `pyproject.toml` 的目录中执行 `python -m pip install -e .`，将该目录注册到个人插件市场后启用插件。
 
 </details>
 
@@ -219,7 +206,7 @@ docker compose up -d
 | 入口 | 适合 | 怎么开始 |
 |---|---|---|
 | **Agent / MCP** | 日常对话、让 Agent 自动选路和排障 | 安装插件或配置 MCP，直接说“帮我下这篇…” |
-| **CLI** | 脚本、批处理、CI、精细控制 | `pip install scansci-pdf`，用 `get` / `batch` / `search` |
+| **CLI** | 脚本、批处理、CI、精细控制 | 按[快速开始](#快速开始)安装后用 `get` / `batch` / `search` |
 
 ### 你会得到什么
 
@@ -600,7 +587,7 @@ scansci-pdf config-cmd institutional_allow_self_signed true
 - 每个输出目录的 `.doi_index.json` 记录 `{file, source, strategy, ts}`；超过 `cache_ttl_hours` 视为过期自动重下。
 - 显式策略与缓存记录的策略不符时视为未命中重新下载，无需手动删缓存。
 - 下载进入机构阶段前自动校验 WebVPN 会话（HTTP 探测重定向），判定过期且 `auto_relogin=true` 时自动重登；CARSI 自带 24 小时新鲜度校验。
-- 与 ScanSci Find 闭环：`find` 产出候选 → `manifest` / `batch` 下载并写 `download_results.json` → `scansci-find reconcile` 回写候选状态。（Find 系命令需要可选的 scansci-find CLI：`pip install scansci-find`，未安装时用 search/verify/resolve-oa/build-queue 本地降级链。）
+- 需要多源检索时，按 [ScanSci Find 的安装和联用说明](https://github.com/chenred32/scansci-find#一分钟开始)生成清单。运行 `scansci-pdf manifest` 后，在输出目录中查看 `download_results.json`。当前报告中的 `results` 字段与 Find 的 `reconcile` 所需的 `entries` 字段不同，暂时不能直接回写。
 
 </details>
 
@@ -686,8 +673,8 @@ Tier 5 (20s) ─ WebVPN / CARSI 机构代理
 | 以前能下的站点突然 403 / 弹 Cloudflare | 先 `scansci-pdf browser-status` 看后端；`patchright` 启动失败时安装本机 Chrome 或运行 `patchright install chromium`，也可切 `config-cmd browser_backend camoufox`；ego-lite 需先开启 CDP 端口 |
 | Sci-Hub 连不上 | 内嵌 Tor：`scansci_pdf_tor(action="start", use_bridges=true)`，或配置 `network_proxy` |
 | 下载速度慢 | 配置 Elsevier API Key；调 `batch_workers`；数据源延迟用 `scansci_pdf_diagnostics(check="health")` 查看 |
-| 装完提示 `pycryptodome required for WebVPN` | 基础安装不含该依赖：`pip install "scansci-pdf[vpnsci]"` |
-| 机构登录弹不出浏览器 / 登录后仍失败 | `pip install "scansci-pdf[patchright]"`，确认 `browser_headless=false`；也可用 `browser_executable` 指向本机 Chrome 或导入 cookie |
+| 装完提示 `pycryptodome required for WebVPN` | 基础安装不含该依赖：`python -m pip install "scansci-pdf[vpnsci] @ https://github.com/chenred32/scansci-pdf/archive/refs/heads/main.zip"` |
+| 机构登录弹不出浏览器 / 登录后仍失败 | `python -m pip install "scansci-pdf[patchright] @ https://github.com/chenred32/scansci-pdf/archive/refs/heads/main.zip"`，确认 `browser_headless=false`；也可用 `browser_executable` 指向本机 Chrome 或导入 cookie |
 | Cloudflare 验证框不出现 / 一直转 | `scansci-pdf browser-status` 看内核；切 `config-cmd browser_backend camoufox`，或使用 ego-lite |
 | 签名 PDF 报 "There was a problem providing the content"（带 CPE 码） | 先看页面打印的 IP 是否属于机构网段；多半是系统/全局代理把出口带离校园，核对 `network_proxy` |
 | 校园连接器报 SSL 证书错误 | 自签名证书：`scansci-pdf config-cmd institutional_allow_self_signed true`（确认可信后再开） |
@@ -724,7 +711,7 @@ Tier 5 (20s) ─ WebVPN / CARSI 机构代理
 
 ## 交流群 / Community
 
-扫码加入微信交流群，一起聊 **AI for Science** —— 偏 AI 应用与科研工具，也欢迎讨论 ScanSci PDF 的用法、bug 和需求。
+以下是原项目的社区信息。扫码加入微信交流群，一起聊 **AI for Science** —— 偏 AI 应用与科研工具，也欢迎讨论 ScanSci PDF 的用法、bug 和需求。
 
 <table>
   <tr>
@@ -750,7 +737,7 @@ Tier 5 (20s) ─ WebVPN / CARSI 机构代理
   </tr>
 </table>
 
-更偏好异步交流？欢迎直接在 [Issues](https://github.com/Rimagination/scansci-pdf/issues) 或 [Discussions](https://github.com/Rimagination/scansci-pdf/discussions) 区开贴。
+本分支的改动见 [chenred32/scansci-pdf 提交记录](https://github.com/chenred32/scansci-pdf/commits/main/)。
 
 <details>
 <summary><strong>赞助者、贡献者与致谢</strong></summary>
@@ -786,7 +773,7 @@ Tier 5 (20s) ─ WebVPN / CARSI 机构代理
 
 ## 许可证
 
-[MIT License](LICENSE)
+[MIT License](../LICENSE)
 
 本项目自有源码（包括 `src/scansci_pdf/_core/*.pyx`）均以 MIT 授权。`_core` 中的 `.pyd`/`.so` 只是由这些源码生成的构建产物；无论通过 PyPI 还是 GitHub 获取，都可以获得对应源码。第三方依赖、数据与素材保留其各自许可证，详见「致谢」与各上游项目。
 

@@ -23,6 +23,10 @@
 | Connector | `.mcp.json` 声明本地 stdio MCP 服务器 `scansci-pdf`，提供 19 个工具 |
 | 前置条件 | 见 `CONNECTORS.md`：本机需要 Python 3.11+ 与 `scansci-pdf` 包 |
 
+## 安装
+
+从 [chenred32/scansci-pdf](https://github.com/chenred32/scansci-pdf) 获取 [main 分支源码](https://github.com/chenred32/scansci-pdf/archive/refs/heads/main.zip)，解压后使用其中的 `qoder-plugin/` 目录。按 [CONNECTORS.md](CONNECTORS.md) 配置本地 Python 环境和 MCP 连接器。
+
 ## 安装后自检
 
 在 Qoder 里说一句「帮我检查一下论文下载环境」。它会调用 `scansci_pdf_diagnostics` 与 `scansci_pdf_channel_status`，报告依赖、浏览器后端、机构通道与可选 Key 的实际状态，并告诉你还缺什么。
@@ -39,4 +43,4 @@
 
 ## 许可与源码
 
-MIT，见 `LICENSE`。源码：https://github.com/Rimagination/scansci-pdf
+MIT，见 `LICENSE`。源码：https://github.com/chenred32/scansci-pdf

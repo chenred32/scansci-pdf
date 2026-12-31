@@ -24,13 +24,22 @@ ScanSci 学术文献全家桶 plugin:大清单嗅探分类 + 全场景下载检�
 
 ## 依赖
 
-- `scansci-pdf` CLI 在 PATH(`pip install -e <本仓库>` 或 `uv pip install -e .`;插件清单不负责安装 Python CLI,此为前置条件)
-- MCP server 由 plugin 自动注册:`scansci-pdf run`(stdio),无需手动配置
-- 可选:`scansci-find` CLI(`pip install scansci-find`)——Find 系深度检索工具(plan/estimate/find/smoke/calibrate 等)依赖它;未安装时主 skill 会自动降级到本地工具链
+使用 Python 3.11 或更高版本。在 ZCode 可访问的环境中安装 CLI，并确保 `scansci-pdf` 位于 PATH。插件会自动注册 `scansci-pdf run`（stdio）。
+
+```bash
+python -m pip install "https://github.com/chenred32/scansci-pdf/archive/refs/heads/main.zip"
+scansci-pdf run --help
+```
+
+需要深度检索时，再安装 [ScanSci Find](https://github.com/chenred32/scansci-find)。
+
+```bash
+python -m pip install "https://github.com/chenred32/scansci-find/archive/refs/heads/main.zip"
+```
 
 ## 安装
 
-Settings → Plugin Management → Discover → 添加本地目录(本目录)→ 启用 scansci-pdf。
+下载并解压 [chenred32/scansci-pdf 的 main 分支源码](https://github.com/chenred32/scansci-pdf/archive/refs/heads/main.zip)。在 Settings → Plugin Management → Discover 中添加解压后的 `zcode-plugin/` 目录，启用 `scansci-pdf`。
 
 ## 跨 agent 共享
 

@@ -8,13 +8,13 @@
 
 ```bash
 # 1. 安装 Python 包（建议带上机构通道所需的加密依赖）
-python -m pip install -U "scansci-pdf[fast,vpnsci]"
+python -m pip install "scansci-pdf[fast,vpnsci] @ https://github.com/chenred32/scansci-pdf/archive/refs/heads/main.zip"
 
 # 2. 校验运行环境
 scansci-pdf check
 ```
 
-> 本插件使用 `--profile qoder`，需要包含该参数的 scansci-pdf 版本。如果启动时报 unknown option，先执行上面的 `pip install -U` 升级。
+> 本插件使用 `--profile qoder`，需要包含该参数的 scansci-pdf 版本。如果启动时报 unknown option，请检查连接器是否指向上面安装的环境。
 
 装好后在 Qoder 的「扩展管理 → 连接器」里应能看到 `scansci-pdf`，状态为就绪、19 个工具。若显示启动失败，通常是 CLI 不在 PATH：把 `command` 改成绝对路径即可，例如 Windows 上形如
 

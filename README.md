@@ -2,7 +2,7 @@
   <img src="./assets/brand/scansci-pdf-icon.png" alt="ScanSci PDF" width="96" />
   <h1>ScanSci PDF</h1>
 
-  <a href="https://pypi.org/project/scansci-pdf/"><img alt="PyPI" src="https://img.shields.io/pypi/v/scansci-pdf?style=flat-square" /></a>
+  <a href="https://github.com/chenred32/scansci-pdf"><img alt="chenred32/scansci-pdf" src="https://img.shields.io/badge/GitHub-chenred32%2Fscansci--pdf-24292f?style=flat-square" /></a>
   <a href="./LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-0F766E?style=flat-square" /></a>
 
   不用懂代码，也不用记命令。把论文题目、链接或清单交给 Agent，它帮你找、帮你下、帮你整理。
@@ -19,7 +19,7 @@
 
 ## 这个分支的改动
 
-本仓库基于 [Rimagination/scansci-pdf](https://github.com/Rimagination/scansci-pdf) 维护。请从[本仓库的发布页](https://github.com/chenred32/scansci-pdf/releases)下载源码。PyPI 上的同名包由上游维护。
+本版本由 [chenred32](https://github.com/chenred32/scansci-pdf) 独立维护，基于 Rimagination 的 ScanSci PDF。请按[开始使用](#开始使用)安装本仓库的 `main` 分支。PyPI 同名包和历史 Release 可能不包含这里的最新改动。
 
 - 新配置默认使用 `oa_grey`，先查开放全文，未命中时尝试已启用的 Sci-Hub、LibGen 和 SciBban 直链。Sci-Hub 和 LibGen 在剩余时间内依次补入候选镜像，每篇分别最多同时尝试 3 个和 2 个。命中有效 PDF 后停止补入，失败时返回 DOI 链接及渠道诊断。已有配置保留原下载策略和自定义镜像列表。
 - 灰色批量下载（`oa_grey` / `scihub_only` / `grey_only`）默认将并发上限控制在 `grey_batch_workers=4`（非零错峰间隔至少 `0.8s`），并对 `sci-hub.*`、`libgen.*`、`sci.bban.top` 等镜像与 PDF CDN 施加每主机并发上限 `2`（覆盖带 Cookie 的 PDF 下载路径）。纯 HTTP 镜像竞速使用独立短生命周期线程池，避免批量任务在浏览器常驻池上排队饥饿；`http_404` / `not_in_library` 仅计为未收录，不再累加镜像失败计数；被拒的预览或异常 PDF 会回报具体页数与大小；批量末尾对瞬时超时/限流故障自动执行一次串行冷却重试（可通过 `batch_transient_retry=false` 关闭）。
@@ -56,37 +56,43 @@
 
 ## 开始使用
 
-### Agent 插件
+### 安装和自检
 
-将下面这句话发给 Codex、Claude Code、Cursor、Qoder 或 ZCode 等 Agent：
+使用 **Python 3.11 或更高版本**，建议先激活一个新的虚拟环境。以下命令直接安装 [chenred32/scansci-pdf](https://github.com/chenred32/scansci-pdf) 的 `main` 分支，无需安装 Git。
 
-```text
-帮我从 https://github.com/chenred32/scansci-pdf 的最新 Release 安装源码，并让 MCP 使用这个版本。
-```
+<details>
+<summary>如何创建和激活虚拟环境</summary>
 
-DeepSeek Harness 可从插件管理界面安装 `scansci-pdf`。安装完成后，先检查本机环境：
+首次使用可运行 `python -m venv .venv` 创建环境。在 Windows 上的 PowerShell 中执行 `.\.venv\Scripts\Activate.ps1` 激活，macOS 或 Linux 的 Bash、Zsh 用户执行 `source .venv/bin/activate`。
+
+</details>
 
 ```bash
+python -m pip install "https://github.com/chenred32/scansci-pdf/archive/refs/heads/main.zip"
 scansci-pdf check
 ```
 
-然后直接描述任务，例如：
-
-```text
-帮我下载这篇 DOI 对应的论文，并把 BibTeX 一起导出。
-```
-
-### CLI / MCP
-
-需要 Python 3.11 或更新版本。解压发布页的源码包，在包含 `pyproject.toml` 的目录中使用独立虚拟环境执行以下命令。
+用一篇开放论文测试下载，结果保存在当前目录下的 `papers` 文件夹。
 
 ```bash
-python -m pip install .
-scansci-pdf check
-scansci-pdf get 10.1038/nature12373
+scansci-pdf get 10.1371/journal.pone.0000308 --strategy legal_only --output papers
 ```
 
-也可以通过标准 MCP 配置接入支持 MCP 的客户端。WebVPN、浏览器后端等按使用场景安装可选依赖，见[完整技术参考](docs/REFERENCE.md)。
+需要先检索再批量获取时，可在同一环境安装 [ScanSci Find](https://github.com/chenred32/scansci-find#一分钟开始)，按[联用示例](https://github.com/chenred32/scansci-find#结果文件)生成并检查文献清单。
+
+### 接入 Agent 或 MCP
+
+也可以把下面的安装请求发给 Agent。
+
+```text
+请从 https://github.com/chenred32/scansci-pdf 的 main 分支安装 ScanSci PDF。
+运行 scansci-pdf check，使用这个环境里的 scansci-pdf run 接入 MCP，并验证连接。
+```
+
+手动配置时选择 stdio，启动命令填 `scansci-pdf`，参数填 `["run"]`。客户端找不到命令时，请填写虚拟环境中该程序的完整路径。API Key 和机构登录信息由使用者在自己的设备上配置。
+
+- [MCP 配置和可选依赖](docs/REFERENCE.md#快速开始)
+- [DeepSeek Harness](dsh-plugin/README.md) · [Qoder](qoder-plugin/README.md) · [ZCode](zcode-plugin/README.md)
 
 ## 你会得到什么
 
@@ -108,5 +114,5 @@ scansci-pdf get 10.1038/nature12373
 
 - [完整技术参考](docs/REFERENCE.md)：客户端配置、数据源、机构通道与排障。
 - [反爬与镜像维护手册](docs/PLAYBOOK.md)：维护者与高级用户参考。
-- [Issues](https://github.com/Rimagination/scansci-pdf/issues)：报告问题或提出需求。
+- [源码和更新记录](https://github.com/chenred32/scansci-pdf/commits/main/)。
 - 许可证：[MIT](LICENSE)。
