@@ -332,6 +332,7 @@ _DEFAULT_HOST_CONCURRENCY: dict[str, int] = {
     "www.ebi.ac.uk": 3,
     "arxiv.org": 2,
     "export.arxiv.org": 2,
+    "sci.bban.top": 2,
 }
 
 class _HostConcurrencyLease:
@@ -377,13 +378,24 @@ _host_semaphores_lock = threading.Lock()
 
 def _get_host_concurrency(host: str, config: dict[str, Any]) -> int:
     """Get max concurrent requests for a host."""
+    normalized = host.lower().split(":", 1)[0]
     custom = config.get("host_concurrency", {})
-    if isinstance(custom, dict) and host in custom:
-        return int(custom[host])
+    if isinstance(custom, dict):
+        if host in custom:
+            return int(custom[host])
+        if normalized in custom:
+            return int(custom[normalized])
     # Match by suffix (e.g., "sci-hub.ru" matches default)
     for pattern, limit in _DEFAULT_HOST_CONCURRENCY.items():
-        if host == pattern or host.endswith("." + pattern):
+        if normalized == pattern or normalized.endswith("." + pattern):
             return limit
+    if (
+        normalized.startswith("sci-hub.")
+        or ".sci-hub." in normalized
+        or normalized.startswith("libgen.")
+        or ".libgen." in normalized
+    ):
+        return 2
     return 0
 
 

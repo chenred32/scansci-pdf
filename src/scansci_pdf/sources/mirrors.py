@@ -9,7 +9,9 @@ from typing import Any, Callable
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from ..pdf_utils import is_pdf_file, is_suspicious_pdf
+from ..pdf_utils import describe_pdf_rejection, is_pdf_file, is_suspicious_pdf
+
+_CONTENT_MISS_NOTES = frozenset({"http_404", "not_in_library"})
 
 
 def race_mirrors(
@@ -61,13 +63,15 @@ def race_mirrors(
                             result["file"] = str(output_path)
                             record_attempt(mirror, True)
                             return result, ""
-                        notes.append("invalid_or_preview_pdf")
+                        notes.append(describe_pdf_rejection(path))
                 except Exception as exc:
                     notes.append(type(exc).__name__)
                 finally:
                     _remove_source_output(path)
                 reasons[mirror] = ", ".join(notes) or "no_result"
-                record_attempt(mirror, False)
+                is_content_miss = bool(notes) and all(n in _CONTENT_MISS_NOTES for n in notes)
+                if not is_content_miss:
+                    record_attempt(mirror, False)
     finally:
         for future, (mirror, path, _) in pending.items():
             future.cancel()

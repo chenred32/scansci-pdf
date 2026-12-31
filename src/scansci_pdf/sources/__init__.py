@@ -1214,13 +1214,13 @@ def _download_impl(
             failures=race_failures, isolate_outputs=require_source,
         )
     if not result and grey_sources:
-        # The outer race allows 15s + 5s + 15s grace. Reserve time for
-        # reporting failures and stop launching mirrors after another lane wins.
+        # Reserve time for reporting failures and stop launching mirrors after
+        # another lane wins.
         stop = threading.Event()
-        grey_config = {**config, "_mirror_deadline": time.monotonic() + 33, "_mirror_stop": stop}
+        grey_config = {**config, "_mirror_deadline": time.monotonic() + 43, "_mirror_stop": stop}
         try:
             result = _run_tiers_parallel(
-                [(grey_sources, "Grey", 15)], doi, target_dir, output_path, grey_config, use_tor, 15,
+                [(grey_sources, "Grey", 25)], doi, target_dir, output_path, grey_config, use_tor, 25,
                 failures=race_failures, isolate_outputs=True,
             )
         finally:
@@ -1870,6 +1870,126 @@ def _apply_preprint_fallbacks(
                 break
 
 
+_TRANSIENT_MARKERS = (
+    "readtimeout",
+    "connecttimeout",
+    "connectionerror",
+    "timeouterror",
+    "timeout_or_cancelled",
+    "pdf_download_failed",
+    "http_429",
+    "http_500",
+    "http_502",
+    "http_503",
+    "http_504",
+    "timeout",
+)
+
+
+def _extract_mirror_host(source: str) -> str:
+    """Extract lowercase hostname from e.g. 'Sci-Hub(https://sci-hub.vg)'."""
+    if not source or "(" not in source or ")" not in source:
+        return ""
+    inner = source.split("(", 1)[1].split(")", 1)[0].strip()
+    if not inner:
+        return ""
+    from urllib.parse import urlsplit
+
+    candidate = inner if "://" in inner else f"https://{inner}"
+    try:
+        return (urlsplit(candidate).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def _parse_scihub_segments(reason: str) -> list[tuple[str, str]]:
+    text = (reason or "").strip()
+    if text.lower().startswith("sci-hub:"):
+        text = text.split(":", 1)[1].strip()
+    if not text:
+        return []
+    segments: list[tuple[str, str]] = []
+    for part in text.split(";"):
+        part = part.strip()
+        if not part:
+            continue
+        if ": " in part:
+            host, note = part.split(": ", 1)
+            segments.append((host.strip().lower(), note.strip()))
+        else:
+            segments.append(("", part))
+    return segments
+
+
+def _is_definitive_miss_note(note: str) -> bool:
+    parts = [p.strip().lower() for p in note.split(",") if p.strip()]
+    if not parts:
+        return False
+    return any(
+        p in ("http_404", "not_in_library") or p.startswith("invalid_or_preview_pdf")
+        for p in parts
+    )
+
+
+def _is_transient_note(note: str, *, allow_bare_403: bool) -> bool:
+    parts = [p.strip().lower() for p in note.split(",") if p.strip()]
+    for p in parts:
+        if allow_bare_403 and p == "http_403":
+            return True
+        if p == "http_403_challenge":
+            continue
+        if any(marker in p for marker in _TRANSIENT_MARKERS):
+            return True
+    return False
+
+
+def _is_transient_batch_failure(
+    result: dict[str, Any], successful_mirrors: set[str] | None = None
+) -> bool:
+    """Return True if a failed batch entry deserves a single serial retry."""
+    if not isinstance(result, dict) or result.get("success"):
+        return False
+    if result.get("error_type") == "compliance_profile":
+        return False
+    top_reason = str(result.get("reason") or result.get("error") or "")
+    if "Invalid DOI" in top_reason:
+        return False
+    failures = result.get("source_failures") or []
+    if not failures:
+        return False
+
+    healthy = {h.lower() for h in (successful_mirrors or set()) if h}
+    scihub_entries = [f for f in failures if f.get("source") == "Sci-Hub"]
+    if scihub_entries:
+        segments: list[tuple[str, str]] = []
+        for entry in scihub_entries:
+            if entry.get("error_type") == "suspicious_pdf":
+                return False
+            segments.extend(_parse_scihub_segments(str(entry.get("reason") or "")))
+        if healthy:
+            for host, note in segments:
+                if host in healthy and _is_definitive_miss_note(note):
+                    return False
+            for host, note in segments:
+                if host in healthy and _is_transient_note(note, allow_bare_403=True):
+                    return True
+        for host, note in segments:
+            if _is_transient_note(note, allow_bare_403=False):
+                return True
+        return False
+
+    for entry in failures:
+        err_type = str(entry.get("error_type") or "").lower()
+        if err_type in ("rate_limited", "timeout"):
+            return True
+        reason = str(entry.get("reason") or "").lower()
+        if "http_403_challenge" in reason:
+            continue
+        if any(marker in reason for marker in _TRANSIENT_MARKERS):
+            return True
+    return False
+
+
 def batch_download(
     identifiers: list[str],
     output_dir: str | Path | None = None,
@@ -1883,11 +2003,18 @@ def batch_download(
     fallbacks: dict[str, list[str]] | None = None,
 ) -> dict[str, Any]:
     config = load_config()
-    workers = config.get("batch_workers", 5)
     scihub_only = config.get("download_strategy") == "scihub_only"
     manual_fallback = config.get("download_strategy") == "oa_grey" or scihub_only
     if scihub_enabled is not None:
         config["scihub_enabled"] = scihub_enabled
+    workers = max(1, int(config.get("batch_workers", 5) or 5))
+    strategy = str(config.get("download_strategy", "fastest")).lower()
+    grey_active = bool(config.get("scihub_enabled", True)) and strategy in (
+        "oa_grey", "scihub_only", "grey_only"
+    )
+    if grey_active:
+        grey_cap = max(1, int(config.get("grey_batch_workers", 4) or 4))
+        workers = min(workers, grey_cap)
 
     # Duplicate detection via DOI normalization
     if manual_fallback:
@@ -2009,6 +2136,8 @@ def batch_download(
     delay_lock = threading.Lock()
     last_download_time = [0.0]
     delay_between = float(config.get("batch_stagger_seconds", 0.3))
+    if grey_active and delay_between > 0:
+        delay_between = max(delay_between, 0.8)
     total = len(pending_identifiers)
     completed_count = [0]
     num_invalid = len(invalid_results)
@@ -2025,6 +2154,7 @@ def batch_download(
 
     results: list[dict[str, Any] | None] = [None] * total
     total_budget = float(config.get("batch_total_timeout", 600))
+    batch_deadline = time.monotonic() + total_budget
     pool = ThreadPoolExecutor(max_workers=workers)
     future_to_idx = {pool.submit(_staggered_download, ident): i for i, ident in enumerate(pending_identifiers)}
     try:
@@ -2066,6 +2196,55 @@ def batch_download(
 
     # Phase 2: Publisher-grouped institutional download for failed DOIs
     phase1_results = dict(zip(pending_identifiers, results))
+    retried = 0
+    recovered = 0
+    if (
+        manual_fallback
+        and config.get("batch_transient_retry", True)
+        and len(pending_identifiers) >= 2
+        and (batch_deadline - time.monotonic()) > 2.0
+    ):
+        successful_mirrors = {
+            _extract_mirror_host(str(r.get("source") or ""))
+            for r in phase1_results.values()
+            if r and r.get("success")
+        }
+        successful_mirrors.discard("")
+        retry_ids = [
+            ident for ident in pending_identifiers
+            if _is_transient_batch_failure(phase1_results[ident], successful_mirrors)
+        ]
+        if retry_ids:
+            log.info(f"Batch {batch_id}: retrying {len(retry_ids)} transient failure(s) serially...")
+            wait_sec = min(
+                max(0.0, float(config.get("batch_retry_wait_seconds", 3.0))),
+                max(0.0, batch_deadline - time.monotonic() - 1.0),
+            )
+            if wait_sec > 0:
+                time.sleep(wait_sec)
+            retry_delay = max(0.0, float(config.get("batch_retry_delay_seconds", 1.5)))
+            idx_by_id = {ident: idx for idx, ident in enumerate(pending_identifiers)}
+            for pos, ident in enumerate(retry_ids):
+                if time.monotonic() >= batch_deadline:
+                    break
+                if pos > 0 and retry_delay > 0:
+                    gap = min(retry_delay, max(0.0, batch_deadline - time.monotonic()))
+                    if gap > 0:
+                        time.sleep(gap)
+                if time.monotonic() >= batch_deadline:
+                    break
+                retry_res = download(
+                    ident, output_dir,
+                    scihub_enabled=scihub_enabled, use_tor=use_tor, use_vpnsci=use_vpnsci,
+                    _institutional=False, _validated=True, use_cache=False,
+                )
+                retried += 1
+                phase1_results[ident] = retry_res
+                results[idx_by_id[ident]] = retry_res
+                _save_progress(batch_id, ident, retry_res)
+                if retry_res and retry_res.get("success"):
+                    recovered += 1
+
     failed_phase1 = [doi for doi, r in phase1_results.items() if r and not r.get("success")]
     if failed_phase1 and not manual_fallback:
         log.info(f"Batch {batch_id}: Phase 1 failed for {len(failed_phase1)} DOIs, starting Phase 2...")
@@ -2133,5 +2312,8 @@ def batch_download(
     }
     if manual_fallback:
         summary["manual_downloads"] = [r["doi_url"] for r in all_results if r.get("doi_url")]
+    if retried > 0:
+        summary["retried"] = retried
+        summary["recovered"] = recovered
     _write_download_results(all_results, output_dir)
     return summary

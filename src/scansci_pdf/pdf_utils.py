@@ -96,6 +96,27 @@ def is_suspicious_pdf(path: Path) -> bool:
         return False
 
 
+def describe_pdf_rejection(path: Path) -> str:
+    """Return a concise diagnostic tag explaining why a PDF was rejected."""
+    if not path.exists() or not is_pdf_file(path):
+        return "invalid_or_preview_pdf(not_pdf)"
+    try:
+        size_kb = round(path.stat().st_size / 1024, 1)
+    except OSError:
+        return "invalid_or_preview_pdf(not_pdf)"
+    pages: int | None = None
+    try:
+        import pymupdf
+
+        with pymupdf.open(path) as doc:
+            pages = int(doc.page_count)
+    except Exception:
+        pages = None
+    if pages is not None:
+        return f"invalid_or_preview_pdf({pages}p, {size_kb}KB)"
+    return f"invalid_or_preview_pdf({size_kb}KB)"
+
+
 def suspicious_pdf(identifier: str, file_path: Path, source_label: str) -> dict[str, Any]:
     """Build a result dict for a suspicious/preview PDF (not full text)."""
     return {
@@ -219,6 +240,9 @@ def download_pdf(
         if cookies is not None:
             from .network import (
                 CHROME_UA,
+                domain_rate_limit,
+                host_concurrency_acquire,
+                host_concurrency_release,
                 request_timeout,
                 proxy_dict,
                 select_proxy_for_url,
@@ -238,44 +262,75 @@ def download_pdf(
             # the request rather than onto the session: the session outlives the
             # call now, so mutating it would carry this PDF's Referer and cookie
             # jar into the next one (#72).
-            session = thread_session(proxy_dict(select_proxy_for_url(url, config)))
-            resp = session.get(
-                url,
-                headers=request_headers,
-                cookies=cookies,
-                timeout=request_timeout(config),
-                proxies=proxy_dict(select_proxy_for_url(url, config)),
-                allow_redirects=True,
-                stream=True,
-            )
+            domain_rate_limit(url)
+            host_lease = host_concurrency_acquire(url, config)
+            try:
+                session = thread_session(proxy_dict(select_proxy_for_url(url, config)))
+                resp = session.get(
+                    url,
+                    headers=request_headers,
+                    cookies=cookies,
+                    timeout=request_timeout(config),
+                    proxies=proxy_dict(select_proxy_for_url(url, config)),
+                    allow_redirects=True,
+                    stream=True,
+                )
+                if resp.status_code >= 400:
+                    return None
+
+                iterator = resp.iter_content(chunk_size=8192)
+                first_chunk = next(iterator, b"")
+                if not _response_looks_pdf(resp, first_chunk):
+                    return None
+
+                output_path.parent.mkdir(parents=True, exist_ok=True)
+                tmp_path = output_path.with_suffix(output_path.suffix + ".part")
+                try:
+                    # requests' timeout tuple only guards connect + each socket read;
+                    # a peer that drips bytes forever would hold the race open, so
+                    # bound the whole stream with a wall-clock deadline too.
+                    deadline = time.monotonic() + float(config.get("download_deadline_seconds", 60))
+                    with tmp_path.open("wb") as fh:
+                        fh.write(first_chunk)
+                        for chunk in iterator:
+                            if time.monotonic() > deadline:
+                                raise TimeoutError("stream deadline exceeded")
+                            if chunk:
+                                fh.write(chunk)
+                    tmp_path.replace(output_path)
+                except Exception:
+                    tmp_path.unlink(missing_ok=True)
+                    raise
+            finally:
+                host_concurrency_release(url, config, host_lease)
         else:
             resp = fetch(url, config, stream=True, use_tor=use_tor)
-        if resp.status_code >= 400:
-            return None
+            if resp.status_code >= 400:
+                return None
 
-        iterator = resp.iter_content(chunk_size=8192)
-        first_chunk = next(iterator, b"")
-        if not _response_looks_pdf(resp, first_chunk):
-            return None
+            iterator = resp.iter_content(chunk_size=8192)
+            first_chunk = next(iterator, b"")
+            if not _response_looks_pdf(resp, first_chunk):
+                return None
 
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = output_path.with_suffix(output_path.suffix + ".part")
-        try:
-            # requests' timeout tuple only guards connect + each socket read;
-            # a peer that drips bytes forever would hold the race open, so
-            # bound the whole stream with a wall-clock deadline too.
-            deadline = time.monotonic() + float(config.get("download_deadline_seconds", 60))
-            with tmp_path.open("wb") as fh:
-                fh.write(first_chunk)
-                for chunk in iterator:
-                    if time.monotonic() > deadline:
-                        raise TimeoutError("stream deadline exceeded")
-                    if chunk:
-                        fh.write(chunk)
-            tmp_path.replace(output_path)
-        except Exception:
-            tmp_path.unlink(missing_ok=True)
-            raise
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = output_path.with_suffix(output_path.suffix + ".part")
+            try:
+                # requests' timeout tuple only guards connect + each socket read;
+                # a peer that drips bytes forever would hold the race open, so
+                # bound the whole stream with a wall-clock deadline too.
+                deadline = time.monotonic() + float(config.get("download_deadline_seconds", 60))
+                with tmp_path.open("wb") as fh:
+                    fh.write(first_chunk)
+                    for chunk in iterator:
+                        if time.monotonic() > deadline:
+                            raise TimeoutError("stream deadline exceeded")
+                        if chunk:
+                            fh.write(chunk)
+                tmp_path.replace(output_path)
+            except Exception:
+                tmp_path.unlink(missing_ok=True)
+                raise
 
         if is_pdf_file(output_path):
             return success(output_path.stem, output_path, source)

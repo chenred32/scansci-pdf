@@ -610,9 +610,13 @@ def try_scihub_domain(
     }
 
     try:
+        if config.get("_mirror_stop") and config["_mirror_stop"].is_set():
+            return None
+        if time.monotonic() >= config.get("_mirror_deadline", float("inf")):
+            return None
         request_config = config
         if config.get("download_strategy") == "oa_grey":
-            request_config = {**config, "connect_timeout": 5, "read_timeout": 10}
+            request_config = {**config, "connect_timeout": 6, "read_timeout": 12}
         resp = fetch(landing_url, request_config, stream=True, use_tor=use_tor)
 
         # Fallback to browser on Cloudflare/403/CAPTCHA
@@ -674,7 +678,13 @@ def try_scihub_domain(
                 html = first + resp.raw.read(512_000, decode_content=True)
             except Exception:
                 html = first
-        urls = extract_pdf_urls_from_html(html.decode("utf-8", errors="ignore"), resp.url,
+        html_text = html.decode("utf-8", errors="ignore")
+        html_lower = html_text.lower()
+        if any(sig in html_lower for sig in ("article not found", "статья не найдена", "не найден")):
+            if fail_notes is not None:
+                fail_notes.append("not_in_library")
+            return None
+        urls = extract_pdf_urls_from_html(html_text, resp.url,
                                           embedded_first=True)
         if not urls:
             if fail_notes is not None:
@@ -985,10 +995,20 @@ def _try_scihub_impl(doi: str, output_path: Path, config: dict[str, Any], use_to
 
     width = max(1, min(3, int(config.get("scihub_browser_workers", 3) or 3)))
     deadline = config.get("_mirror_deadline", time.monotonic() + 90)
-    result, reason = race_mirrors(
-        domains, output_path, config, _race_pool(config), width, deadline, attempt,
-        lambda mirror, ok: record_result(mirror, ok, config),
-    )
+    if _is_browser_available(config):
+        result, reason = race_mirrors(
+            domains, output_path, config, _race_pool(config), width, deadline, attempt,
+            lambda mirror, ok: record_result(mirror, ok, config),
+        )
+    else:
+        http_pool = ThreadPoolExecutor(max_workers=width, thread_name_prefix="scihub-http")
+        try:
+            result, reason = race_mirrors(
+                domains, output_path, config, http_pool, width, deadline, attempt,
+                lambda mirror, ok: record_result(mirror, ok, config),
+            )
+        finally:
+            http_pool.shutdown(wait=False, cancel_futures=True)
     if result:
         return result
     if (not use_tor and config.get("use_tor_for_scihub", False)

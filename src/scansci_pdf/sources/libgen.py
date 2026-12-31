@@ -32,10 +32,14 @@ def try_libgen(doi: str, output_path: Path, config: dict[str, Any], use_tor: boo
         def attempt(mirror: str, path: Path, notes: list[str]) -> dict[str, Any] | None:
             return _try_libgen_mirror(doi, q, mirror, path, config, use_tor, notes)
 
-        result, reason = race_mirrors(
-            LIBGEN_MIRRORS, output_path, config, _HTTP_POOL, 2,
-            config.get("_mirror_deadline", time.monotonic() + 33), attempt,
-        )
+        http_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="libgen-http")
+        try:
+            result, reason = race_mirrors(
+                LIBGEN_MIRRORS, output_path, config, http_pool, 2,
+                config.get("_mirror_deadline", time.monotonic() + 43), attempt,
+            )
+        finally:
+            http_pool.shutdown(wait=False, cancel_futures=True)
         return result or fail(doi, "LibGen: " + reason, error_type="libgen_failed")
     for mirror in LIBGEN_MIRRORS:
         result = _try_libgen_mirror(doi, q, mirror, output_path, config, use_tor=use_tor)

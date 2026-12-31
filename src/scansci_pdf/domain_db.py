@@ -9,12 +9,14 @@ generations of exactly that caused constant rework (see docs/PLAYBOOK.md).
 from __future__ import annotations
 
 import sqlite3
+import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 _DB_FILENAME = "domain_stats.db"
+_DB_LOCK = threading.Lock()
 
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS domain_stats (
@@ -56,16 +58,17 @@ def _conn(config: dict[str, Any]):
     construction (WAL keeps concurrent access cheap).
     """
     db_path = _get_db_path(config)
-    conn = sqlite3.connect(str(db_path), check_same_thread=False, timeout=5)
-    try:
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA busy_timeout=5000")
-        conn.row_factory = sqlite3.Row
-        conn.executescript(_SCHEMA_SQL)
-        conn.commit()
-        yield conn
-    finally:
-        conn.close()
+    with _DB_LOCK:
+        conn = sqlite3.connect(str(db_path), check_same_thread=False, timeout=5)
+        try:
+            conn.execute("PRAGMA busy_timeout=5000")
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.row_factory = sqlite3.Row
+            conn.executescript(_SCHEMA_SQL)
+            conn.commit()
+            yield conn
+        finally:
+            conn.close()
 
 
 def load_stats(config: dict[str, Any]) -> dict[str, dict[str, Any]]:
