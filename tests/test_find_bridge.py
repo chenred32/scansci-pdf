@@ -30,6 +30,95 @@ class TestDownloadResultsWriteBack:
         _write_download_results([], tmp_path / "nested" / "out")
         assert (tmp_path / "nested" / "out" / "download_results.json").exists()
 
+    def test_lane_cli_writes_complete_report(self, tmp_path, monkeypatch):
+        from typer.testing import CliRunner
+        from scansci_pdf.main import app
+
+        queue = tmp_path / "input.txt"
+        queue.write_text("10.1000/a\n10.1000/b\n", encoding="utf-8")
+        out = tmp_path / "custom"
+        monkeypatch.setattr("scansci_pdf.config.load_config", lambda: {"download_strategy": "legal_only"})
+        rows = [
+            {"success": True, "doi": "10.1000/a", "source": "oa_url"},
+            {"status": "auth_required", "paper": {"doi": "10.1000/b", "full_text": "private"}},
+        ]
+        monkeypatch.setattr("scansci_pdf.pipeline.run_lanes", lambda *a, **kw: rows)
+        cmd = CliRunner().invoke(app, ["batch", str(queue), "--output", str(out)])
+        assert cmd.exit_code == 0, cmd.exception
+        report = json.loads((out / "download_results.json").read_text(encoding="utf-8"))
+        assert report["total"] == 2 and report["succeeded"] == 1
+        assert report["entries"][1]["identifier"] == "10.1000/b"
+        assert report["entries"][1]["error_type"] == "login_required"
+        assert "private" not in json.dumps(report)
+
+    def test_institutional_cli_retains_requested_identifier(self, tmp_path, monkeypatch):
+        from types import SimpleNamespace
+        from typer.testing import CliRunner
+        from scansci_pdf.institutional.models import FetchResult
+        from scansci_pdf.main import app
+
+        queue = tmp_path / "input.txt"
+        queue.write_text("10.1000/a\n", encoding="utf-8")
+        monkeypatch.setattr("scansci_pdf.config.load_config", lambda: {"download_strategy": "legal_only"})
+        monkeypatch.setattr("scansci_pdf.institutional.config_adapter.ConfigAdapter.load", lambda: SimpleNamespace(_config={}))
+        fetcher = SimpleNamespace(
+            fetch_with_result=lambda doi: FetchResult(status="auth_required", quality="none"),
+            close=lambda: None,
+        )
+        monkeypatch.setattr("scansci_pdf.institutional.fetcher.PaperFetcher", lambda cfg: fetcher)
+        cmd = CliRunner().invoke(app, ["batch", str(queue), "--no-lanes", "--output", str(tmp_path)])
+        assert cmd.exit_code == 0, cmd.exception
+        report = json.loads((tmp_path / "download_results.json").read_text(encoding="utf-8"))
+        assert report["entries"][0]["identifier"] == "10.1000/a"
+        assert report["entries"][0]["error_type"] == "login_required"
+
+    def test_institutional_text_only_is_not_a_pdf(self, tmp_path):
+        file = tmp_path / "fixture.pdf"
+        file.write_bytes(b"%PDF-1.4" + b" " * 1200 + b"%%EOF")
+        rows = [
+            {"status": "success", "paper": {"doi": "10.1000/a", "pdf_path": str(file)}},
+            {"status": "success", "paper": {"doi": "10.1000/b", "full_text": "text"}},
+        ]
+        _write_download_results(rows, tmp_path)
+        payload = json.loads((tmp_path / "download_results.json").read_text(encoding="utf-8"))
+        assert [r["success"] for r in payload["entries"]] == [True, False]
+
+
+class TestManifestWriteBack:
+    def test_manifest_includes_batch_entries_and_legacy_results(self, tmp_path, monkeypatch):
+        from typer.testing import CliRunner
+        from scansci_pdf.main import app
+
+        manifest = tmp_path / "oa_manifest.json"
+        rows = [
+            {"identifier": "10.1000/x", "download_status": "eligible", "pdf_url": "https://example.org/x.pdf"},
+            {"identifier": "10.1000/y", "download_status": "skipped"},
+        ]
+        manifest.write_text(json.dumps({"entries": rows}), encoding="utf-8")
+
+        def direct(url, path, config, source):
+            path.write_bytes(b"%PDF-1.4" + b" " * 1200 + b"%%EOF")
+            return {"success": True, "source": source, "file": str(path), "size_kb": 1.2}
+
+        monkeypatch.setattr("scansci_pdf.config.load_config", lambda: {"download_strategy": "legal_only"})
+        monkeypatch.setattr("scansci_pdf.pdf_utils.download_pdf", direct)
+        monkeypatch.setattr("scansci_pdf.sources._update_doi_index", lambda *a, **kw: None)
+        monkeypatch.setattr("scansci_pdf.sources.download", lambda *a, **kw: {"success": False, "error": "timeout"})
+        out = tmp_path / "pdfs"
+        cmd = CliRunner().invoke(app, ["manifest", str(manifest), "--output", str(out)])
+        assert cmd.exit_code == 0, cmd.exception
+        report = json.loads((out / "download_results.json").read_text(encoding="utf-8"))
+        assert json.loads(cmd.stdout) == report
+        assert report["service"] == "scansci-pdf"
+        assert report["total"] == 2
+        assert report["succeeded"] == report["failed"] == report["direct_downloads"] == 1
+        assert report["results"][0]["size_kb"] == 1.2
+        assert report["entries"][0]["identifier"] == "10.1000/x"
+        assert report["entries"][0]["source"] == "oa_manifest"
+        assert report["entries"][1]["identifier"] == "10.1000/y"
+        assert report["entries"][1]["reason"] == "timeout"
+        assert not list(out.glob("*.tmp"))
+
 
 class TestPreprintFallbacks:
     def test_failed_doi_retries_with_preprint_arxiv_id(self, monkeypatch, tmp_path):

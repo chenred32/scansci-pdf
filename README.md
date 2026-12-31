@@ -80,6 +80,17 @@ scansci-pdf get 10.1371/journal.pone.0000308 --strategy legal_only --output pape
 
 需要先检索再批量获取时，可在同一环境安装 [ScanSci Find](https://github.com/chenred32/scansci-find#一分钟开始)，按[联用示例](https://github.com/chenred32/scansci-find#结果文件)生成并检查文献清单。
 
+### 将下载结果写回 ScanSci Find
+
+如果 Find 的检索目录是 `runs/heat`，先检查其中的 `oa_manifest.json`，只保留有权访问的条目，再运行以下命令。
+
+```bash
+scansci-pdf manifest runs/heat/oa_manifest.json --output runs/heat/pdfs
+scansci-find reconcile runs/heat --results runs/heat/pdfs/download_results.json
+```
+
+已有 `manifest` 或 `batch` 生成的 `download_results.json` 时，只需执行第二行并替换路径。Find 会原位更新匹配的候选文献。可在 `runs/heat/reconcile_report.json` 核对匹配数和成功数。
+
 ### 接入 Agent 或 MCP
 
 也可以把下面的安装请求发给 Agent。

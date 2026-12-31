@@ -587,7 +587,7 @@ scansci-pdf config-cmd institutional_allow_self_signed true
 - 每个输出目录的 `.doi_index.json` 记录 `{file, source, strategy, ts}`；超过 `cache_ttl_hours` 视为过期自动重下。
 - 显式策略与缓存记录的策略不符时视为未命中重新下载，无需手动删缓存。
 - 下载进入机构阶段前自动校验 WebVPN 会话（HTTP 探测重定向），判定过期且 `auto_relogin=true` 时自动重登；CARSI 自带 24 小时新鲜度校验。
-- 需要多源检索时，按 [ScanSci Find 的安装和联用说明](https://github.com/chenred32/scansci-find#一分钟开始)生成清单。运行 `scansci-pdf manifest` 后，在输出目录中查看 `download_results.json`。当前报告中的 `results` 字段与 Find 的 `reconcile` 所需的 `entries` 字段不同，暂时不能直接回写。
+- 需要多源检索时，按 [ScanSci Find 的安装和联用说明](https://github.com/chenred32/scansci-find#一分钟开始)生成清单。运行 `scansci-pdf manifest` 后，在输出目录中查看 `download_results.json`。`manifest` 和 `batch` 都写入标准 `entries` 列表，`manifest` 还保留原始 `results`。按[回写示例](../README.md#将下载结果写回-scansci-find)运行 `scansci-find reconcile`。旧版报告也可读取，两种字段同时存在时只读取 `entries`。
 
 </details>
 

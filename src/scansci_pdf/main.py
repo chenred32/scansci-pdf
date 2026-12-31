@@ -469,6 +469,7 @@ def batch_fetch_cmd(
     """Batch fetch papers. The oa_grey default returns DOI links for manual downloads."""
     import json as _json
     from .config import load_config as _load_config
+    from .sources import _save_download_report
 
     fallbacks: dict[str, list[str]] | None = None
     entries = None
@@ -542,6 +543,8 @@ def batch_fetch_cmd(
             _atomic_write_json(partial_path, results)
             print(f"  Partial results saved to: {partial_path}")
             return
+        # Replace any intermediate lane report with the complete set of outcomes.
+        _save_download_report(results, Path(output))
         ok = sum(1 for r in results if r.get("success"))
         print(f"\n  Lane results: {ok}/{len(results)} succeeded")
         if format == "json":
@@ -568,6 +571,7 @@ def batch_fetch_cmd(
         results = batch_download(dois, output_dir=output, scihub_enabled=True, fallbacks=fallbacks)
         # Verify file existence for each "success" result before writing report
         _verify_batch_results(results, output)
+        _save_download_report(results["results"], Path(output))
         if format == "json":
             _write_retry_file(output, results)
             out_path = Path(output) / "batch_results.json"
@@ -606,6 +610,9 @@ def batch_fetch_cmd(
 
     fetcher.close()
 
+    _save_download_report(
+        [{**row, "identifier": doi} for doi, row in zip(dois, results)], Path(output)
+    )
     if format == "json":
         out_path = Path(output) / "batch_results.json"
         _atomic_write_json(out_path, results)
@@ -1591,8 +1598,8 @@ def manifest_cmd(
 
     Eligible entries (open_pdf/preprint with a PDF URL) are fetched directly
     from the manifest URL; remaining entries use the configured strategy.
-    Writes download_results.json
-    so scansci-find reconcile can write results back into the candidate set.
+    Writes download_results.json under --output. Use scansci-find reconcile
+    RUN_DIR --results PATH to import that report from a custom directory.
     """
     import json as _json
     from pathlib import Path as _Path
@@ -1600,7 +1607,7 @@ def manifest_cmd(
     from .config import load_config
     from .identifiers import safe_filename
     from .pdf_utils import download_pdf, is_pdf_file
-    from .sources import _update_doi_index, download
+    from .sources import _save_download_report, _update_doi_index, download
 
     payload = _json.loads(_Path(input_file).read_text(encoding="utf-8"))
     entries = payload.get("entries") if isinstance(payload, dict) else payload
@@ -1633,17 +1640,14 @@ def manifest_cmd(
             print(f"  Direct PDF failed for {identifier}, falling back to engine")
         allow_grey = None if config.get("download_strategy") == "oa_grey" and not scihub else scihub
         result = download(identifier, out_dir, scihub_enabled=allow_grey, use_tor=use_tor, use_vpnsci=use_vpnsci)
-        results.append(result)
+        # Some engine failures omit the original identifier needed for write-back.
+        results.append({**(result or {"success": False}), "identifier": identifier})
 
-    succeeded = sum(1 for r in results if r and r.get("success"))
-    report = {
-        "total": len(results),
-        "direct_downloads": direct_hits,
-        "succeeded": succeeded,
-        "failed": len(results) - succeeded,
-        "results": results,
-    }
-    (out_dir / "download_results.json").write_text(_json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+    # Retain raw results for older clients alongside the normalized batch format.
+    report = _save_download_report(
+        results, out_dir, direct_downloads=direct_hits,
+        failed=sum(not r.get("success") for r in results), results=results,
+    )
     print(_json.dumps(report, indent=2, ensure_ascii=False))
 
 

@@ -1802,40 +1802,64 @@ def _batch_institutional_phase(
         _save_progress(batch_id, doi, result)
 
 
-def _write_download_results(results: list[dict[str, Any]], output_dir: str | Path | None, **extra: Any) -> None:
-    """Persist batch outcomes as download_results.json for scansci-find reconcile."""
+def _download_report_entry(row: dict[str, Any]) -> dict[str, Any]:
+    """Normalize engine and institutional rows without including full paper text."""
+    paper = row["paper"] if isinstance(row.get("paper"), dict) else {}
+    doi = row.get("doi") or paper.get("doi") or ""
+    file = row.get("file") or row.get("pdf_path") or paper.get("pdf_path") or ""
+    success = row.get("success")
+    if success is None:
+        # Institutional status=success can mean extracted text only.
+        from ..pdf_utils import is_pdf_file
+        success = row.get("status") == "success" and bool(file) and is_pdf_file(Path(file))
+    error_type = row.get("error_type") or ""
+    if not error_type and row.get("status") == "auth_required":
+        error_type = "login_required"
+    return {
+        "identifier": row.get("identifier") or doi,
+        "doi": doi,
+        "success": bool(success),
+        "source": row.get("source") or paper.get("source") or "",
+        "file": str(file),
+        "cached": bool(row.get("cached")),
+        "preprint_fallback": row.get("preprint_fallback") or "",
+        "error_type": error_type,
+        "reason": row.get("reason") or row.get("error") or "",
+        **{key: row[key] for key in ("title", "doi_url", "journal_url", "database_url", "pdf_url", "source_failures")
+           if row.get(key)},
+    }
+
+
+def _save_download_report(
+    rows: list[dict[str, Any]], out: Path, **extra: Any
+) -> dict[str, Any]:
+    """Write one canonical entries list for both batch and manifest consumers."""
+    out.mkdir(parents=True, exist_ok=True)
+    entries = [_download_report_entry(row) for row in rows if row]
+    report: dict[str, Any] = {
+        "service": "scansci-pdf",
+        "total": len(entries),
+        "succeeded": sum(entry["success"] for entry in entries),
+        "entries": entries,
+        **extra,
+    }
+    target = out / "download_results.json"
+    tmp = out / f".download_results.{uuid4().hex}.tmp"
     try:
-        out = Path(output_dir) if output_dir else Path(load_config().get("output_dir", "."))
-        out.mkdir(parents=True, exist_ok=True)
-        report: dict[str, Any] = {
-            "service": "scansci-pdf",
-            "total": len(results),
-            "succeeded": sum(1 for r in results if r and r.get("success")),
-            "entries": [
-                {
-                    "identifier": r.get("identifier") or r.get("doi") or "",
-                    "doi": r.get("doi") or "",
-                    "success": bool(r.get("success")),
-                    "source": r.get("source") or "",
-                    "file": r.get("file") or "",
-                    "cached": bool(r.get("cached")),
-                    "preprint_fallback": r.get("preprint_fallback") or "",
-                    "error_type": r.get("error_type") or "",
-                    "reason": r.get("reason") or r.get("error") or "",
-                    **{key: r[key] for key in ("title", "doi_url", "journal_url", "database_url", "pdf_url", "source_failures")
-                       if r.get(key)},
-                }
-                for r in results
-                if r
-            ],
-        }
-        report.update(extra)
-        target = out / "download_results.json"
-        tmp = out / "download_results.json.tmp"
         tmp.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
         tmp.replace(target)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return report
+
+
+def _write_download_results(results: list[dict[str, Any]], output_dir: str | Path | None, **extra: Any) -> None:
+    """Preserve batch downloads even if saving the supplementary report fails."""
+    try:
+        out = Path(output_dir) if output_dir else Path(load_config().get("output_dir", "."))
+        _save_download_report(results, out, **extra)
     except Exception:
-        pass
+        log.warning("Could not write download_results.json")
 
 
 def _apply_preprint_fallbacks(
